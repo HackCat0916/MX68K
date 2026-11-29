@@ -43,7 +43,7 @@ class SettingsViewModel: ObservableObject {
     // P490 (MIDI Stage 2)
     @Published var midiResetOnInit: Bool = true
     @Published var midiResetType: Int = 0      // 0=LA, 1=GM, 2=GS, 3=XG
-    @Published var midiDelayMs: Int = 0
+    @Published var midiDelayMs: Int = 65
     @Published var midiOutDeviceIndex: Int = 0
     @Published var midiInDeviceIndex: Int = 0
     // P826: MIDI 出力先。0 = 外部 CoreMIDI, 1 = 内蔵 MT-32(P825), 2 = 内蔵 SC-55(P826)

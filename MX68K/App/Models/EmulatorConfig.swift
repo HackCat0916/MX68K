@@ -268,7 +268,7 @@ struct ExtensionsConfig: Codable {
     // P490 (MIDI Stage 2): リセット送信 / 音源種別 / 送信遅延 / 入出力デバイス選択。
     var midiResetOnInit: Bool = true
     var midiResetType: Int = 0       // 0=LA, 1=GM, 2=GS, 3=XG
-    var midiDelayMs: Int = 0         // 0..1000(Stage 1 の既定 0 を維持)
+    var midiDelayMs: Int = 65        // 0..1000(P1157: 内蔵MT-32に合わせ既定を0→65msへ変更)
     var midiOutDeviceIndex: Int = 0
     var midiInDeviceIndex: Int = 0
     // P826: MIDI 出力先(排他 3 択)。0 = 外部 CoreMIDI(従来動作), 1 = 内蔵 MT-32(P825),
@@ -396,7 +396,7 @@ struct ExtensionsConfig: Codable {
         // P490: 新キー。既存 config.json(P488 以前)には存在しないため decodeIfPresent 必須。
         midiResetOnInit    = try c.decodeIfPresent(Bool.self, forKey: .midiResetOnInit) ?? true
         midiResetType      = try c.decodeIfPresent(Int.self, forKey: .midiResetType) ?? 0
-        midiDelayMs        = try c.decodeIfPresent(Int.self, forKey: .midiDelayMs) ?? 0
+        midiDelayMs        = try c.decodeIfPresent(Int.self, forKey: .midiDelayMs) ?? 65
         midiOutDeviceIndex = try c.decodeIfPresent(Int.self, forKey: .midiOutDeviceIndex) ?? 0
         midiInDeviceIndex  = try c.decodeIfPresent(Int.self, forKey: .midiInDeviceIndex) ?? 0
         // P826: 優先順位 (1) 新キー midiOutputDestination、(2) 無ければ P825 の旧キー

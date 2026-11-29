@@ -75,7 +75,7 @@ struct WindrvSettingsView: View {
                 // ★P647: 旧文言の末尾にあった「Access is read-only: …」は、書込み
                 // トグルが存在する時点で無条件には成り立たないため削除した。
                 // 書込みについては下の専用トグル側の文言で述べる。
-                Text("⚠ The selected folder and everything inside it — including all subfolders — becomes readable by software running on the emulated X68000. Only pick a folder whose contents you are comfortable exposing to the guest.")
+                Text("⚠ The selected folder and everything inside it (including subfolders) becomes readable by the guest. Only pick a folder you're comfortable exposing.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -93,11 +93,11 @@ struct WindrvSettingsView: View {
 
                 // ★リスクを具体的に述べる。「書き込みできます」ではなく
                 // 「Mac 上のファイルを変更・削除できます」と、失われるものを名指しする。
-                Text("⚠ With write access enabled, software running on the emulated X68000 can create, overwrite, rename and delete files and folders inside the shared folder — including files it did not create. A buggy or malicious guest program can destroy data this way, and there is no undo. Leave this off unless you specifically need to save files from the guest to your Mac. Changes are confined to the shared folder; nothing outside it can be reached.")
+                Text("⚠ With write access on, guest software can create, overwrite, rename, or delete any file in the shared folder. A buggy or malicious guest can destroy data this way, with no undo. Leave off unless you need to save files from the guest. Changes stay confined to the shared folder.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                Text("Takes effect after pressing Apply and then performing a hard reset (⌘R). The guest also needs the WindrvXM.SYS driver loaded from its CONFIG.SYS; the drive letter is assigned by Human68k in CONFIG.SYS device order, not by MX68K.")
+                Text("Takes effect after Apply + hard reset (⌘R). The guest also needs WindrvXM.SYS loaded via CONFIG.SYS; the drive letter is assigned by Human68k's device order, not by MX68K.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

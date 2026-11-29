@@ -1626,6 +1626,43 @@ static void p808_load_overshoot_fix(void) {
     }
 }
 
+/* P1153 (D-153): BG0/BG1 スクロールのラインラッチ。LINE-START で採取した値で BG を描く
+ * (XEiJ の1ラスタ先行展開相当、ライン中の書込みは次ラインから反映)。既定 ON、
+ * MX68K_DEBUG_BGSCROLL_LATCH=0 でオプトアウト。書込みはエミュレーションスレッドのみ。 */
+static int32_t  s_p1153_bglatch_on = 1;
+static uint32_t s_p1153_bg0x, s_p1153_bg0y, s_p1153_bg1x, s_p1153_bg1y;
+/* [P1153-BGLATCH] 診断カウンタ(物理ライン単位、300 フレームごとに出力してリセット) */
+static int32_t  s_p1153_lines_drawn = 0;
+static int32_t  s_p1153_lines_latched_diff = 0;
+static int32_t  s_p1153_diff_at_vstart = 0;
+static int32_t  s_p1153_first_diff_vl = -1;
+static uint32_t s_p1153_first_diff_live_bg0y = 0;
+static uint32_t s_p1153_first_diff_snap_bg0y = 0;
+
+/* P1153: 環境変数 MX68K_DEBUG_BGSCROLL_LATCH を読む(p808_load_overshoot_fix と同型)。
+ * "0" と完全一致したときだけ無効。スナップショットも現在値で初期化する。 */
+static void p1153_load_bglatch(void) {
+    const char *env = getenv("MX68K_DEBUG_BGSCROLL_LATCH");
+    s_p1153_bg0x = BG0ScrollX; s_p1153_bg0y = BG0ScrollY;
+    s_p1153_bg1x = BG1ScrollX; s_p1153_bg1y = BG1ScrollY;
+    s_p1153_lines_drawn = 0;
+    s_p1153_lines_latched_diff = 0;
+    s_p1153_diff_at_vstart = 0;
+    s_p1153_first_diff_vl = -1;
+    if (env == NULL || env[0] == '\0') {
+        s_p1153_bglatch_on = 1;
+        debug_log("[P1153-CFG] bglatch=%d env=(unset) default=on\n", (int)s_p1153_bglatch_on);
+    } else if (strcmp(env, "0") == 0) {
+        s_p1153_bglatch_on = 0;
+        debug_log("[P1153-CFG] bglatch=%d env=\"%s\" opt-out\n",
+                  (int)s_p1153_bglatch_on, env);
+    } else {
+        s_p1153_bglatch_on = 1;
+        debug_log("[P1153-CFG] bglatch=%d env=\"%s\" default=on\n",
+                  (int)s_p1153_bglatch_on, env);
+    }
+}
+
 /* P1102 (D-126-b/D-129): DMAC ch0(FDC 外部要求)の DMA_Exec(0) 呼出しペース。
  * LINE  = 走査線末尾で 1 回(P1102 段階1までの挙動。"line"/"0" で明示指定するオプトアウト)。
  * 16US  = ゲスト時間 16µs(usedclk 160 = 0.1µs 単位)ごとに 1 回。実機 2HD MFM の
@@ -1683,6 +1720,9 @@ int mx68k_init(void) {
 
     /* P808: 命令境界オーバーシュート補正(P974 以降既定 ON、MX68K_DEBUG_OVERSHOOT_FIX=0 でオプトアウト)。 */
     p808_load_overshoot_fix();
+
+    /* P1153: BG0/BG1 スクロールのラインラッチ(既定 ON、MX68K_DEBUG_BGSCROLL_LATCH=0 でオプトアウト)。 */
+    p1153_load_bglatch();
 
     /* P1102: DMAC ch0 の呼出しペース(既定 line = 現行どおり走査線ごと)。 */
     p1102_load_dma0_pace();
@@ -4480,9 +4520,14 @@ void mx68k_run_frame(void) {
      * CRTC レジスタを順に書き換えている途中(組合せが一時的に不正)でも直前の
      * 完全な設定の走査線数を返すため、予算(分子)と走査線数(分母)が食い違わない
      * ——MPX68K PR#26 が VLINE_TOTAL を active_vline_total へ置き換えたのと同じ
-     * 理由。退避経路では従来の VLINE_TOTAL ゼロガードをそのまま使う。 */
-    int32_t vline_total_val = (crtc_vline_total > 0) ? crtc_vline_total
-                            : ((VLINE_TOTAL > 0) ? VLINE_TOTAL : 567);
+     * 理由。退避経路では従来の VLINE_TOTAL ゼロガードをそのまま使う。
+     * P1154 (D-154): CRTC_GetFrameClocks() が返す走査線数(と退避経路の VLINE_TOTAL)は
+     * R04 の生値 = 「垂直総ラスタ数 − 1」(テクニカルデータブック p.26 欄外注記)。
+     * フィールド予算 clk_total は crtc_timing.c で R04+1 ラスタ分として計算済みなので、
+     * ループの本数もここで +1 して予算と揃える。Core の VLINE_TOTAL(ステートセーブ対象)
+     * の意味は変えない。 */
+    int32_t vline_total_val = (crtc_vline_total > 0) ? crtc_vline_total + 1
+                            : ((VLINE_TOTAL > 0) ? (int32_t)VLINE_TOTAL + 1 : 568);
 
 #if P1134_PROBE_ENABLE
     /* P1134 (D-135): [P1134-ENV] 初回 + 入力(CRTC R00-R08・R20・HRL・MFP VR/TACR・クロック)の
@@ -4749,6 +4794,9 @@ void mx68k_run_frame(void) {
                 VLINE = (int32_t)-1;
             VLINEBG = VLINE;
             x68k_vline = vl;
+            /* P1153: BG スクロールをラスタ割込み・CPU 実行より前に採取(有効/無効にかかわらず常時) */
+            s_p1153_bg0x = BG0ScrollX; s_p1153_bg0y = BG0ScrollY;
+            s_p1153_bg1x = BG1ScrollX; s_p1153_bg1y = BG1ScrollY;
 
 #ifndef P358_ENABLE
 #define P358_ENABLE 1   /* OverTake VC21変動タイミング検証用、一時的に有効化 */
@@ -5314,9 +5362,33 @@ void mx68k_run_frame(void) {
             p214_r1_sample_line(vl);   /* P214-R1: 行末の映像状態を採取（read-only） */
 #endif
             /* P294: この走査線を即描画(MPX winx68k.cpp:544-554 相当)。VLINE は
-             * LINE-START(:1970)で表示行に設定済み、非表示行は VLINE<0。表示中に
-             * ゲームが Sprite_Regs/scroll を書き換えても行ごとに正しく反映される。 */
+             * LINE-START で表示行に設定済み、非表示行は VLINE<0。
+             * BG スクロール(BG0/BG1 X/Y)は LINE-START 時点の値で描く(P1153、XEiJ の
+             * 1ラスタ先行展開相当=ライン中の書込みは次ラインから反映)。スプライト・
+             * テキスト/グラフィックスクロールは従来どおり描画時点の値。 */
             if (VLINE >= 0) {                       /* MPX: vline∈[CRTC_VSTART,CRTC_VEND) */
+                /* P1153: ライブ値を退避しスナップショットへ差替え(VStep==4 の2回描画も同値)。
+                 * 差替え区間に CPU 実行・BG_Write は無いため、末尾の復元値は正確なライブ値。 */
+                uint32_t p1153_live_bg0x = BG0ScrollX, p1153_live_bg0y = BG0ScrollY;
+                uint32_t p1153_live_bg1x = BG1ScrollX, p1153_live_bg1y = BG1ScrollY;
+                /* 診断は物理ライン単位(VStep==4 の2回描画でも1、VStep==1 の偶数 vl は描かないので数えない) */
+                int p1153_draws = (CRTC_VStep != 1) || (vl % 2);
+                if (p1153_draws) s_p1153_lines_drawn++;
+                if (p1153_draws &&
+                    (p1153_live_bg0x != s_p1153_bg0x || p1153_live_bg0y != s_p1153_bg0y ||
+                     p1153_live_bg1x != s_p1153_bg1x || p1153_live_bg1y != s_p1153_bg1y)) {
+                    s_p1153_lines_latched_diff++;
+                    if (vl == (int)CRTC_VSTART) s_p1153_diff_at_vstart++;
+                    if (s_p1153_first_diff_vl < 0) {
+                        s_p1153_first_diff_vl = vl;
+                        s_p1153_first_diff_live_bg0y = p1153_live_bg0y;
+                        s_p1153_first_diff_snap_bg0y = s_p1153_bg0y;
+                    }
+                }
+                if (s_p1153_bglatch_on) {
+                    BG0ScrollX = s_p1153_bg0x; BG0ScrollY = s_p1153_bg0y;
+                    BG1ScrollX = s_p1153_bg1x; BG1ScrollY = s_p1153_bg1y;
+                }
                 if (CRTC_VStep == 1) {              /* HighReso 256dot 2ライン読み */
                     if (vl % 2)                     /* raw 走査線パリティ(VLINE ではなく vl) */
                         mx68k_draw_display_line();
@@ -5327,6 +5399,10 @@ void mx68k_run_frame(void) {
                 } else {                            /* High 512dot / Low 256dot: 1回 */
                     mx68k_draw_display_line();
                 }
+                if (s_p1153_bglatch_on) {           /* P1153: ライブ値を復元 */
+                    BG0ScrollX = p1153_live_bg0x; BG0ScrollY = p1153_live_bg0y;
+                    BG1ScrollX = p1153_live_bg1x; BG1ScrollY = p1153_live_bg1y;
+                }
             }
             mx68k_fdlat_tick_line(g_p641_frame_clocks_10m, vl, vline_total_val);   /* P940: ゲスト時間加算(OFF 時即 return) */
             vl++;
@@ -5336,6 +5412,21 @@ void mx68k_run_frame(void) {
         }
     } while (vl < (int)vline_total_val);        /* MPX: while(vline<VLINE_TOTAL) */
     mx68k_floppyu_fdcpt_tick_frame();           /* P949: 300フレーム毎の集計行(OFF 時即 return) */
+    if ((g_mx68k_frame_num % 300) == 0) {       /* P1153: BG ラインラッチの診断集計 */
+        debug_log("[P1153-BGLATCH] f=%d enabled=%d lines_drawn=%d lines_latched_diff=%d "
+                  "diff_at_vstart=%d vstart=%d aer=0x%02x first_diff_vl=%d "
+                  "first_diff_live_bg0y=%u first_diff_snap_bg0y=%u\n",
+                  g_mx68k_frame_num, (int)s_p1153_bglatch_on, s_p1153_lines_drawn,
+                  s_p1153_lines_latched_diff, s_p1153_diff_at_vstart, (int)CRTC_VSTART,
+                  (unsigned)MFP[MFP_AER], s_p1153_first_diff_vl,
+                  (unsigned)s_p1153_first_diff_live_bg0y, (unsigned)s_p1153_first_diff_snap_bg0y);
+        s_p1153_lines_drawn = 0;
+        s_p1153_lines_latched_diff = 0;
+        s_p1153_diff_at_vstart = 0;
+        s_p1153_first_diff_vl = -1;
+        s_p1153_first_diff_live_bg0y = 0;
+        s_p1153_first_diff_snap_bg0y = 0;
+    }
 
     /* P808: フレーム末の予算超過(frame_icount ≤ 0)を次フレームへ持ち越す(既定 ON、
      * オプトアウト時は持ち越さず旧挙動=px68k-libretro/MPX68K 同型)。

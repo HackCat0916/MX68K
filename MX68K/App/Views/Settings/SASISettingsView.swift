@@ -118,11 +118,11 @@ struct SASISettingsView: View {
                 // (更新漏れは英語のまま表示される = 孤児化)。
                 // P712g: 末尾のハードリセット案内のみ iOS 向けへ分岐(⌘R → Hard Reset タップ)。
                 #if os(macOS)
-                Text("On hard reset, update the SRAM memory switches ($ED005A and $ED006F/70/71) to match the current machine and SASI disk configuration (matches XM6). $ED005A is the SASI drive-index limit: leave this off and a cleared SRAM keeps $ED005A at 0, so no SASI disk is recognized at all. Turn off to leave your SRAM untouched. Note: values previously written by guest software (SWITCH.X etc.) may be overwritten. ⚠ The toggle itself takes effect after pressing Apply and then performing a hard reset (⌘R).")
+                Text("⚠ On hard reset, syncs SRAM switches ($ED005A/$ED006F-71) to the SASI config (as XM6 does). Off keeps SRAM untouched — but a cleared SRAM then recognizes no SASI disk; may overwrite guest-written values (SWITCH.X). Takes effect after Apply + hard reset (⌘R).")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 #else
-                Text("On hard reset, update the SRAM memory switches ($ED005A and $ED006F/70/71) to match the current machine and SASI disk configuration (matches XM6). $ED005A is the SASI drive-index limit: leave this off and a cleared SRAM keeps $ED005A at 0, so no SASI disk is recognized at all. Turn off to leave your SRAM untouched. Note: values previously written by guest software (SWITCH.X etc.) may be overwritten. ⚠ The toggle itself takes effect after pressing Apply and then tapping Hard Reset.")
+                Text("⚠ On hard reset, syncs SRAM switches ($ED005A/$ED006F-71) to the SASI config (as XM6 does). Off keeps SRAM untouched — but a cleared SRAM then recognizes no SASI disk; may overwrite guest-written values (SWITCH.X). Takes effect after Apply + Hard Reset.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 #endif

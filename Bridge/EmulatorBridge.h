@@ -3923,6 +3923,35 @@ void p1134_dma0_act_note(void);
 void p1134_periodic_dump(void);
 #endif
 
+/* ==== P1149 (D-153): CRTC スクロールレジスタ R10-R13 書込みタイミングの診断プローブ ====
+ *  [P1149-SCRW](書込みごと、最大4000行)/ [P1149-SCRW-HIST](300フレームごと、累積統計)。
+ *  観測専用 —— 書込み値・CPU 実行・描画には一切干渉しない(debug_log と file-static
+ *  カウンタのみ)。本体は m68000_bridge.c。P214_ENABLE には依存しない。
+ *  Fix Plan: .mx68k_cycles/P1149_plan.md。D-153 解決後に除去候補。 */
+#ifndef P1149_ENABLE
+#define P1149_ENABLE           0   /* ★P1151(D-153 3サイクル目)で休止。CRTC R10-R13は
+                                       FC68.Xの実スクロール経路ではないと確認済み(Fable5 T1監査)。
+                                       0=休止(プローブ追加前とバイト単位で同じ動作) */
+#endif
+
+/* ==== P1150 (D-153): DMAC起動・TVRAM書込み・DMACフレーム終端スナップの観測プローブ ====
+ *  観測専用 —— debug_log と file-static カウンタのみ。本体は m68000_bridge.c。
+ *  Fix Plan: .mx68k_cycles/P1150_plan.md。D-153 解決後に除去候補。 */
+#ifndef P1150_ENABLE
+#define P1150_ENABLE           0   /* ★P1151(D-153 3サイクル目)で休止。DMAC経由・CPU直接
+                                       TVRAM書込みはFC68.Xの実スクロール経路ではないと確認済み
+                                       (Fable5 T1監査、P1150分析の観測区間取り違えが原因)。
+                                       0=休止(プローブ追加前とバイト単位で同じ動作) */
+#endif
+
+/* ==== P1151 (D-153): BG0/BG1 スクロールレジスタ($EB0800-$EB0807)書込みタイミングの診断プローブ ====
+ *  [P1151-BGSCRW](書込みごと、最大4000行)/ [P1151-BGSCRW-HIST](300フレームごと、累積統計)。
+ *  観測専用 —— debug_log と file-static カウンタのみ。本体は m68000_bridge.c。
+ *  Fix Plan: .mx68k_cycles/P1151_plan.md。D-153 解決後に除去候補。 */
+#ifndef P1151_ENABLE
+#define P1151_ENABLE           1   /* 0=休止(プローブ追加前とバイト単位で同じ動作) */
+#endif
+
 /* ==== P919 (D-85): 6x12/8x16 フォント領域の読み出し計数プローブ ====
  *  [P919-CG6X12] / [P919-CG6X12-S](m68000_bridge.c)と
  *  [P919-CG6X12-LOAD](EmulatorBridge.c、CGROM ロード直後に 1 回)。

@@ -538,12 +538,12 @@
         }
       }
     },
-    "⚠ Adds YMF288 FM (6ch) + SSG (3ch) synthesis on top of the base ADPCM audio. On some iPad models it may increase the chance of audio stutter or dropouts — if so, disable it.": {
+    "⚠ Adds FM/SSG synthesis on top of ADPCM. May cause audio stutter on some iPad models — disable it if so.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ ベースのADPCM音声に加えてYMF288 FM(6ch)+SSG(3ch)音源を追加します。一部のiPad機種では音切れやドロップアウトが増える可能性があります。その場合は無効にしてください。"
+            "value": "⚠ ADPCM音声に加えてFM/SSG音源を追加します。一部のiPad機種で音切れが起きる場合は無効にしてください。"
           }
         }
       }
@@ -598,22 +598,22 @@
         }
       }
     },
-    "⚠ Expands internal battery-backed SRAM from the standard 16 KB to 64 KB, matching the real-hardware modification. The upper 48 KB is stored separately in sram_ext.dat. Takes effect after pressing Apply and then performing a hard reset (⌘R).": {
+    "⚠ Expands battery-backed SRAM from 16 KB to 64 KB (matches the real-hardware mod); the upper 48 KB is stored in sram_ext.dat. Takes effect after Apply + hard reset (⌘R).": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 内蔵バッテリバックアップSRAMを標準16KBから64KBへ拡張します(実機の改造相当)。上位48KBはsram_ext.datに別途保存されます。「適用」を押した後、ハードリセット(⌘R)で反映されます。"
+            "value": "⚠ バッテリバックアップSRAMを16KBから64KBへ拡張します(実機の改造相当)。上位48KBはsram_ext.datに保存されます。「適用」後、ハードリセット(⌘R)で反映されます。"
           }
         }
       }
     },
-    "⚠ Expands internal battery-backed SRAM from the standard 16 KB to 64 KB, matching the real-hardware modification. The upper 48 KB is stored separately in sram_ext.dat. Takes effect after pressing Apply and then tapping Hard Reset.": {
+    "⚠ Expands battery-backed SRAM from 16 KB to 64 KB (matches the real-hardware mod); the upper 48 KB is stored in sram_ext.dat. Takes effect after Apply + Hard Reset.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 内蔵バッテリバックアップSRAMを標準16KBから64KBへ拡張します(実機の改造相当)。上位48KBはsram_ext.datに別途保存されます。「適用」を押した後、Hard Resetをタップすることで反映されます。"
+            "value": "⚠ バッテリバックアップSRAMを16KBから64KBへ拡張します(実機の改造相当)。上位48KBはsram_ext.datに保存されます。「適用」後、Hard Resetをタップすると反映されます。"
           }
         }
       }
@@ -629,12 +629,12 @@
         }
       }
     },
-    "⚠ For reference: XM6 defaults to 84 ms (28 ms in the TypeG build). 0 = no delay (the MX68K default).": {
+    "⚠ 65 ms (the MX68K default) suits the internal MT-32. For reference, XM6 defaults to 84 ms (28 ms in TypeG).": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 参考値: XM6 の既定は 84 ms(TypeG 版は 28 ms)。0 = 遅延なし(MX68K の既定)。"
+            "value": "⚠ 内蔵 MT-32 には 65 ms(MX68K の既定)が適しています。参考値: XM6 の既定は 84 ms(TypeG 版は 28 ms)。"
           }
         }
       }
@@ -649,12 +649,12 @@
         }
       }
     },
-    "⚠ In Fast mode, if FloppyU later fails to write a sector, neither the emulator nor the guest is told, and the disk can be left with missing data. Wait until the drive's access lamp goes off before removing the disk, unplugging FloppyU, or quitting MX68K. Use Safe for disks you cannot afford to lose.": {
+    "⚠ In Fast mode, a later write failure is not reported, risking missing data. Wait for the access lamp to go off before ejecting, unplugging, or quitting. Use Safe for disks you can't afford to lose.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 高速モードでは、ふろっぴU君があとでセクタの書込みに失敗しても、エミュレータにもゲストにも知らされず、ディスクのデータが欠けたまま残ることがあります。ディスクの取出し、ふろっぴU君のUSB取外し、MX68Kの終了は、ドライブのアクセスランプが消えるまで待ってください。失いたくないディスクには安全優先を使ってください。"
+            "value": "⚠ 高速モードでは、あとで書込みに失敗しても通知されず、データが欠けるおそれがあります。ディスクの取出し・USB取外し・終了は、アクセスランプが消えるまで待ってください。失いたくないディスクには安全優先を使ってください。"
           }
         }
       }
@@ -709,22 +709,22 @@
         }
       }
     },
-    "⚠ Roland MT-32 / CM-32L ROMs are not included. Select your own Control and PCM ROM files; the file names do not matter (the ROM type is identified by its contents).": {
+    "⚠ Roland MT-32 / CM-32L ROMs are not included. Select your own Control and PCM ROM files — file names don't matter, content is auto-detected.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ Roland MT-32 / CM-32LのROMは同梱されていません。お手持ちのコントロールROM・PCM ROMファイルを選択してください(ファイル名は問いません — ROM種別は内容から判定されます)。"
+            "value": "⚠ Roland MT-32 / CM-32LのROMは同梱されていません。お手持ちのコントロールROM・PCM ROMファイルを選択してください(ファイル名は不問、内容から自動判定します)。"
           }
         }
       }
     },
-    "⚠ Roland SC-55 (mk1) ROMs are not included. Select your own five ROM files (typically sc55_rom1.bin, sc55_rom2.bin, sc55_waverom1.bin–sc55_waverom3.bin).": {
+    "⚠ Roland SC-55 (mk1) ROMs are not included. Select your own five ROM files (sc55_rom1/2.bin, sc55_waverom1–3.bin).": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ Roland SC-55(mk1)のROMは同梱されていません。お手持ちの5つのROMファイル(通常sc55_rom1.bin、sc55_rom2.bin、sc55_waverom1.bin〜sc55_waverom3.bin)を選択してください。"
+            "value": "⚠ Roland SC-55(mk1)のROMは同梱されていません。お手持ちの5つのROMファイル(sc55_rom1/2.bin、sc55_waverom1〜3.bin)を選択してください。"
           }
         }
       }
@@ -769,22 +769,22 @@
         }
       }
     },
-    "⚠ Supports PCM 2ch + FM (YMF288) 6ch + SSG 3ch. FM and SSG can be inspected in the Sound Monitor. Takes effect after pressing Apply and then performing a hard reset (⌘R).": {
+    "⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3ch. Inspect FM/SSG in the Sound Monitor. Takes effect after Apply + hard reset (⌘R).": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3chに対応します。FMとSSGはSound Monitorで確認できます。「適用」を押した後、ハードリセット(⌘R)で反映されます。"
+            "value": "⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3chに対応。FM/SSGはSound Monitorで確認できます。「適用」後、ハードリセット(⌘R)で反映されます。"
           }
         }
       }
     },
-    "⚠ Supports PCM 2ch + FM (YMF288) 6ch + SSG 3ch. Takes effect after pressing Apply and then tapping Hard Reset.": {
+    "⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3ch. Takes effect after Apply + Hard Reset.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3chに対応します。「適用」を押した後、ハードリセットで反映されます。"
+            "value": "⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3chに対応。「適用」後、ハードリセットで反映されます。"
           }
         }
       }
@@ -829,12 +829,12 @@
         }
       }
     },
-    "⚠ Takes effect after pressing Apply. 32 (the default) matches the real MT-32 hardware. Increasing it can reduce notes cutting off when too many partials play at once, but no longer matches real hardware behavior.": {
+    "⚠ Takes effect after Apply. 32 (default) matches real MT-32 hardware; higher values reduce note cutoffs but diverge from real hardware.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 「適用」を押すと反映されます。既定値の32は実機のMT-32ハードウェアに準拠した値です。増やすと同時発音数が多いときのノート欠けを減らせますが、実機の挙動とは一致しなくなります。"
+            "value": "⚠ 「適用」で反映されます。既定値の32は実機のMT-32準拠です。増やすとノート欠けを減らせますが、実機の挙動とは異なります。"
           }
         }
       }
@@ -879,12 +879,12 @@
         }
       }
     },
-    "⚠ The selected folder and everything inside it — including all subfolders — becomes readable by software running on the emulated X68000. Only pick a folder whose contents you are comfortable exposing to the guest.": {
+    "⚠ The selected folder and everything inside it (including subfolders) becomes readable by the guest. Only pick a folder you're comfortable exposing.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 選択したフォルダとその中身(サブフォルダを含むすべて)は、エミュレートされたX68000上で動作するソフトウェアから読み取り可能になります。ゲストに公開しても差し支えない内容のフォルダだけを選んでください。"
+            "value": "⚠ 選択したフォルダとその中身(サブフォルダを含む)は、ゲストから読み取り可能になります。公開しても差し支えないフォルダだけを選んでください。"
           }
         }
       }
@@ -930,32 +930,32 @@
         }
       }
     },
-    "⚠ With the Mercury Unit installed, the MIDI board uses interrupt level 2 (equivalent to setting DIP switch 1-1 to OFF on the real board). Takes effect after pressing Apply and then performing a hard reset (⌘R).": {
+    "⚠ With Mercury Unit installed, the MIDI board uses interrupt level 2 (DIP switch 1-1 OFF equivalent). Takes effect after Apply + hard reset (⌘R).": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ Mercury Unit 装着時は、MIDI ボードは割込みレベル 2 で動作します(実機ボードのディップスイッチ 1-1 を OFF にした状態に相当)。「適用」を押した後、ハードリセット(⌘R)で反映されます。"
+            "value": "⚠ Mercury Unit 装着時は、MIDI ボードは割込みレベル 2 で動作します(ディップスイッチ 1-1 OFF 相当)。「適用」後、ハードリセット(⌘R)で反映されます。"
           }
         }
       }
     },
-    "⚠ With the Mercury Unit installed, the MIDI board uses interrupt level 2 (equivalent to setting DIP switch 1-1 to OFF on the real board). Takes effect after pressing Apply and then tapping Hard Reset.": {
+    "⚠ With Mercury Unit installed, the MIDI board uses interrupt level 2 (DIP switch 1-1 OFF equivalent). Takes effect after Apply + Hard Reset.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ Mercury Unit 装着時は、MIDI ボードは割込みレベル 2 で動作します(実機ボードのディップスイッチ 1-1 を OFF にした状態に相当)。「適用」を押した後、ハードリセットで反映されます。"
+            "value": "⚠ Mercury Unit 装着時は、MIDI ボードは割込みレベル 2 で動作します(ディップスイッチ 1-1 OFF 相当)。「適用」後、ハードリセットで反映されます。"
           }
         }
       }
     },
-    "⚠ With write access enabled, software running on the emulated X68000 can create, overwrite, rename and delete files and folders inside the shared folder — including files it did not create. A buggy or malicious guest program can destroy data this way, and there is no undo. Leave this off unless you specifically need to save files from the guest to your Mac. Changes are confined to the shared folder; nothing outside it can be reached.": {
+    "⚠ With write access on, guest software can create, overwrite, rename, or delete any file in the shared folder. A buggy or malicious guest can destroy data this way, with no undo. Leave off unless you need to save files from the guest. Changes stay confined to the shared folder.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠ 書き込みを許可すると、エミュレートされたX68000上で動作するソフトウェアが、共有フォルダ内のファイル・フォルダを作成・上書き・改名・削除できるようになります(そのソフト自身が作成したものに限りません)。不具合のあるプログラムや悪意のあるプログラムによってデータが失われる可能性があり、元に戻す手段はありません。ゲストからMacへファイルを保存する必要がある場合以外はオフのままにしてください。変更の影響は共有フォルダ内に限定され、その外へは到達できません。"
+            "value": "⚠ 書き込みを許可すると、ゲストのソフトウェアが共有フォルダ内のあらゆるファイルを作成・上書き・改名・削除できるようになります。不具合のあるプログラムや悪意のあるプログラムによってデータが失われる可能性があり、元に戻す手段はありません。ゲストからファイルを保存する必要がある場合以外はオフのままにしてください。変更の影響は共有フォルダ内に限定されます。"
           }
         }
       }
@@ -3337,12 +3337,12 @@
         }
       }
     },
-    "FloppyU answers most sectors from its read cache, so loading is faster than on a real X68000. When on, MX68K estimates when a real X68000 drive would finish reading each sector (including waiting for the disk to rotate) and does not report the read as finished before then. It approximates the total load time; most sectors still answer at FloppyU's own speed. Off (default) passes FloppyU's own timing through, like XEiJ+t and XM6t.": {
+    "FloppyU's read cache makes loading faster than real hardware. When on, MX68K approximates real-drive read timing (including disk rotation) to compensate. Off (default) passes FloppyU's own speed through, like XEiJ+t/XM6t.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ふろっぴU君はほとんどのセクタを読込みキャッシュから返すため、実機X68000より読込みが速く終わります。オンにすると、実機X68000のドライブが各セクタを読み終える時刻(ディスクの回転待ちを含む)をMX68Kが見積もり、その時刻より前には読込み完了を返しません。ロード全体の合計時間を実機に近づける近似で、ほとんどのセクタは引き続きふろっぴU君自身の速さで応答します。オフ(既定)では、XEiJ+tやXM6tと同じく、ふろっぴU君自身のタイミングをそのまま使います。"
+            "value": "ふろっぴU君は読込みキャッシュにより実機より読込みが速く終わります。オンにすると、MX68Kが実機ドライブの読込みタイミング(ディスクの回転待ちを含む)を近似して補正します。オフ(既定)では、XEiJ+t/XM6tと同じく、ふろっぴU君自身の速さのまま応答します。"
           }
         }
       }
@@ -5075,22 +5075,22 @@
         }
       }
     },
-    "On hard reset, update the SRAM memory switches ($ED005A and $ED006F/70/71) to match the current machine and SASI disk configuration (matches XM6). $ED005A is the SASI drive-index limit: leave this off and a cleared SRAM keeps $ED005A at 0, so no SASI disk is recognized at all. Turn off to leave your SRAM untouched. Note: values previously written by guest software (SWITCH.X etc.) may be overwritten. ⚠ The toggle itself takes effect after pressing Apply and then performing a hard reset (⌘R).": {
+    "⚠ On hard reset, syncs SRAM switches ($ED005A/$ED006F-71) to the SASI config (as XM6 does). Off keeps SRAM untouched — but a cleared SRAM then recognizes no SASI disk; may overwrite guest-written values (SWITCH.X). Takes effect after Apply + hard reset (⌘R).": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ハードリセット時に、SRAM のメモリスイッチ($ED005A および $ED006F/70/71)を現在の機種・SASI ディスク構成に合わせて更新します(XM6 と同じ挙動)。$ED005A は SASI ドライブ index の上限値で、オフのままにすると SRAM をクリアした後も $ED005A が 0 のままとなり、SASI ディスクが一切認識されません。オフにすると SRAM には一切書き込みません。※ゲストソフト(SWITCH.X 等)が書いた値が上書きされる場合があります。 ⚠ このトグル自体は「適用」を押した後、ハードリセット(⌘R)で反映されます。"
+            "value": "⚠ ハードリセット時に、SRAM のメモリスイッチ($ED005A/$ED006F〜71)を SASI 構成に合わせて更新します(XM6 と同じ挙動)。オフにすると SRAM には書き込みませんが、SRAM をクリアした後は SASI ディスクが認識されなくなります。ゲストソフト(SWITCH.X)が書いた値が上書きされる場合があります。「適用」後、ハードリセット(⌘R)で反映されます。"
           }
         }
       }
     },
-    "On hard reset, update the SRAM memory switches ($ED005A and $ED006F/70/71) to match the current machine and SASI disk configuration (matches XM6). $ED005A is the SASI drive-index limit: leave this off and a cleared SRAM keeps $ED005A at 0, so no SASI disk is recognized at all. Turn off to leave your SRAM untouched. Note: values previously written by guest software (SWITCH.X etc.) may be overwritten. ⚠ The toggle itself takes effect after pressing Apply and then tapping Hard Reset.": {
+    "⚠ On hard reset, syncs SRAM switches ($ED005A/$ED006F-71) to the SASI config (as XM6 does). Off keeps SRAM untouched — but a cleared SRAM then recognizes no SASI disk; may overwrite guest-written values (SWITCH.X). Takes effect after Apply + Hard Reset.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ハードリセット時に、SRAM のメモリスイッチ($ED005A および $ED006F/70/71)を現在の機種・SASI ディスク構成に合わせて更新します(XM6 と同じ挙動)。$ED005A は SASI ドライブ index の上限値で、オフのままにすると SRAM をクリアした後も $ED005A が 0 のままとなり、SASI ディスクが一切認識されません。オフにすると SRAM には一切書き込みません。※ゲストソフト(SWITCH.X 等)が書いた値が上書きされる場合があります。 ⚠ このトグル自体は「適用」を押した後、Hard Resetをタップすることで反映されます。"
+            "value": "⚠ ハードリセット時に、SRAM のメモリスイッチ($ED005A/$ED006F〜71)を SASI 構成に合わせて更新します(XM6 と同じ挙動)。オフにすると SRAM には書き込みませんが、SRAM をクリアした後は SASI ディスクが認識されなくなります。ゲストソフト(SWITCH.X)が書いた値が上書きされる場合があります。「適用」後、Hard Resetをタップすると反映されます。"
           }
         }
       }
@@ -5868,12 +5868,12 @@
         }
       }
     },
-    "Resets all battery-backed SRAM settings (machine type flags, memory switches, boot device) to factory defaults (ROM built-in defaults) — equivalent to removing the backup battery on real hardware. Takes effect after a reset.": {
+    "Resets all battery-backed SRAM settings (machine type, memory switches, boot device) to factory defaults — equivalent to removing the backup battery. Takes effect after a reset.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "バッテリバックアップ SRAM の設定(機種フラグ、メモリスイッチ、起動デバイス)をすべて工場出荷時設定(ROM 内蔵既定値)へ戻します — 実機でバックアップ電池を外すのと同等です。リセット後に反映されます。"
+            "value": "バッテリバックアップ SRAM の設定(機種、メモリスイッチ、起動デバイス)をすべて工場出荷時設定へ戻します — バックアップ電池を外すのと同等です。リセット後に反映されます。"
           }
         }
       }
@@ -6625,12 +6625,12 @@
         }
       }
     },
-    "Shows whether a FloppyU unit is connected by USB. While FloppyU is in use, the assigned drives are handed to it instead of the disk images mounted in the emulator. While FloppyU is in use and the unit is connected, the assigned drives read the real floppy disks in the unit.": {
+    "Shows whether a FloppyU unit is connected by USB. While in use, the assigned drives are handed to it instead of the emulator's disk images; when also connected, they read the real floppy disks in the unit.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ふろっぴU君がUSBで接続されているかを表示します。ふろっぴU君の利用中は、割当てドライブがエミュレータでマウントしたディスクイメージの代わりにふろっぴU君へ渡されます。ふろっぴU君の利用中にユニットが接続されていれば、割当てドライブはユニット内の実フロッピーディスクを読みます。"
+            "value": "ふろっぴU君がUSBで接続されているかを表示します。利用中は、割当てドライブがエミュレータのディスクイメージの代わりにふろっぴU君へ渡され、さらに接続中であればユニット内の実フロッピーディスクを読みます。"
           }
         }
       }
@@ -7200,12 +7200,12 @@
         }
       }
     },
-    "Takes effect after pressing Apply and then performing a hard reset (⌘R). The guest also needs the WindrvXM.SYS driver loaded from its CONFIG.SYS; the drive letter is assigned by Human68k in CONFIG.SYS device order, not by MX68K.": {
+    "Takes effect after Apply + hard reset (⌘R). The guest also needs WindrvXM.SYS loaded via CONFIG.SYS; the drive letter is assigned by Human68k's device order, not by MX68K.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "反映には「適用」を押した後にハードリセット(⌘R)が必要です。またゲスト側のCONFIG.SYSでWindrvXM.SYSドライバが組み込まれている必要があります。ドライブレターはCONFIG.SYSのデバイス登録順にHuman68kが割り当てるもので、MX68Kが決めるものではありません。"
+            "value": "反映には「適用」後にハードリセット(⌘R)が必要です。またゲスト側のCONFIG.SYSでWindrvXM.SYSを組み込む必要があります。ドライブレターはHuman68kのデバイス登録順で割り当てられ、MX68Kが決めるものではありません。"
           }
         }
       }
@@ -7310,22 +7310,22 @@
         }
       }
     },
-    "The real MC68040 always has a built-in FPU, so turning it off is a test-only configuration that does not exist on real hardware. When on, MX68K emulates it as an MC68881/68882-compatible FPU (approximation).": {
+    "The real MC68040 always has a built-in FPU — turning it off is test-only, with no real-hardware equivalent. When on, MX68K approximates it as an MC68881/68882-compatible FPU.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "実機のMC68040は常にFPUを内蔵しているため、OFFは実機に存在しない検証用の構成です。ONのときはMC68881/68882互換として近似します。"
+            "value": "実機のMC68040は常にFPUを内蔵しているため、OFFは実機に存在しない検証用の構成です。ONのときはMC68881/68882互換FPUとして近似します。"
           }
         }
       }
     },
-    "The real MC68060 has a built-in FPU with a reduced instruction set (the missing instructions are emulated in software by 060turbo.sys), so turning it off is a test-only configuration. When on, MX68K emulates it as an MC68881/68882-compatible FPU (approximation; a superset of the real MC68060 FPU).": {
+    "The real MC68060's FPU has a reduced instruction set (060turbo.sys emulates the rest in software), so off is test-only. When on, MX68K approximates it as a full MC68881/68882-compatible FPU.": {
       "localizations": {
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "実機のMC68060は命令セットを縮小したFPUを内蔵しています(足りない命令は060turbo.sysがソフトウェアで実行します)。そのためOFFは検証用の構成です。ONのときはMC68881/68882互換として近似します(実機MC68060のFPUの上位互換)。"
+            "value": "実機のMC68060のFPUは命令セットが縮小されています(残りは060turbo.sysがソフトウェアで実行)。そのためOFFは検証用の構成です。ONのときは完全なMC68881/68882互換FPUとして近似します。"
           }
         }
       }

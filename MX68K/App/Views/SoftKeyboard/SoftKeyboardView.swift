@@ -351,6 +351,43 @@ final class SoftKeyboardState: ObservableObject {
         if opt1Held  { mx68k_key_up(0x72); opt1Held  = false }
         if opt2Held  { mx68k_key_up(0x73); opt2Held  = false }
     }
+
+    // MARK: キーリピート(P1156)
+
+    private var repeatTimers: [UInt8: Timer] = [:]
+    private static let repeatInitialDelay: TimeInterval = 0.5
+    private static let repeatInterval: TimeInterval = 0.05
+
+    /// 通常キー(.normal)の長押し中、一定間隔で mx68k_key_down を再送する
+    /// (IOSKeyboardInput.swift の P775 合成リピートと同型)。
+    func startRepeat(scancode: UInt8) {
+        stopRepeat(scancode: scancode)
+        let initialTimer = Timer(timeInterval: Self.repeatInitialDelay, repeats: false) { [weak self] _ in
+            guard let self, self.repeatTimers[scancode] != nil else { return }
+            let intervalTimer = Timer(timeInterval: Self.repeatInterval, repeats: true) { [weak self] _ in
+                // P775(IOSKeyboardInput.swift)と同じ存在チェック。invalidate() 後も直前に
+                // スケジュール済みだった発火が1回素通りするケースへの保険。
+                guard let self, self.repeatTimers[scancode] != nil else { return }
+                mx68k_key_down(scancode)
+            }
+            RunLoop.main.add(intervalTimer, forMode: .common)
+            self.repeatTimers[scancode] = intervalTimer
+        }
+        RunLoop.main.add(initialTimer, forMode: .common)
+        repeatTimers[scancode] = initialTimer
+    }
+
+    func stopRepeat(scancode: UInt8) {
+        repeatTimers[scancode]?.invalidate()
+        repeatTimers.removeValue(forKey: scancode)
+    }
+
+    /// ウィンドウを閉じる時点で残っているリピートタイマーを全て止める
+    /// (releaseAllSticky() と同じ後始末の考え方)。
+    func stopAllRepeats() {
+        repeatTimers.values.forEach { $0.invalidate() }
+        repeatTimers.removeAll()
+    }
 }
 
 // MARK: - 個々のキーボタン
@@ -467,11 +504,13 @@ private struct SoftKeyButton: View {
                         if !isDown {
                             isDown = true
                             mx68k_key_down(key.scancode)
+                            state.startRepeat(scancode: key.scancode)
                         }
                     },
                     onEnded: {
                         isDown = false
                         mx68k_key_up(key.scancode)
+                        state.stopRepeat(scancode: key.scancode)
                     }
                 )
             )
@@ -486,11 +525,13 @@ private struct SoftKeyButton: View {
                         if !isDown {
                             isDown = true
                             mx68k_key_down(key.scancode)
+                            state.startRepeat(scancode: key.scancode)
                         }
                     }
                     .onEnded { _ in
                         isDown = false
                         mx68k_key_up(key.scancode)
+                        state.stopRepeat(scancode: key.scancode)
                     }
             )
             #endif
@@ -552,6 +593,7 @@ struct SoftKeyboardView: View {
             // 何も発火し続けないようにする。
             state.releaseAllSticky()
             state.stopLEDPolling()
+            state.stopAllRepeats()
         }
     }
 }

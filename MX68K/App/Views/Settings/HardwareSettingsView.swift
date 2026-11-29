@@ -401,13 +401,13 @@ struct HardwareSettingsView: View {
                 if settingsViewModel.isX68030Chassis {
                     Toggle("FPU Enabled", isOn: $settingsViewModel.fpuEnabled)
                     if settingsViewModel.machineChoice == "X68030_040" {
-                        Text("The real MC68040 always has a built-in FPU, so turning it off is a test-only configuration that does not exist on real hardware. When on, MX68K emulates it as an MC68881/68882-compatible FPU (approximation).")
+                        Text("The real MC68040 always has a built-in FPU — turning it off is test-only, with no real-hardware equivalent. When on, MX68K approximates it as an MC68881/68882-compatible FPU.")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if settingsViewModel.machineChoice == "X68030_060" {
                         // P916: 実機MC68060のFPUは命令セットが縮小されている(不足命令は060turbo.sysがソフトで実行)
-                        Text("The real MC68060 has a built-in FPU with a reduced instruction set (the missing instructions are emulated in software by 060turbo.sys), so turning it off is a test-only configuration. When on, MX68K emulates it as an MC68881/68882-compatible FPU (approximation; a superset of the real MC68060 FPU).")
+                        Text("The real MC68060's FPU has a reduced instruction set (060turbo.sys emulates the rest in software), so off is test-only. When on, MX68K approximates it as a full MC68881/68882-compatible FPU.")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -474,14 +474,14 @@ struct HardwareSettingsView: View {
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Shows whether a FloppyU unit is connected by USB. While FloppyU is in use, the assigned drives are handed to it instead of the disk images mounted in the emulator. While FloppyU is in use and the unit is connected, the assigned drives read the real floppy disks in the unit.")
+                Text("Shows whether a FloppyU unit is connected by USB. While in use, the assigned drives are handed to it instead of the emulator's disk images; when also connected, they read the real floppy disks in the unit.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 // P1147(D-152) — 読込みタイミングの近似(既定 OFF)。書込み許可とは独立。反映は節末尾の ⚠(Apply→⌘R)。
                 // 環境変数 MX68K_FLOPPYU_ROTWAIT が設定されていればそちらが優先する。
                 Toggle("Approximate real X68000 drive read timing", isOn: $settingsViewModel.floppyuRotationWait)
-                Text("FloppyU answers most sectors from its read cache, so loading is faster than on a real X68000. When on, MX68K estimates when a real X68000 drive would finish reading each sector (including waiting for the disk to rotate) and does not report the read as finished before then. It approximates the total load time; most sectors still answer at FloppyU's own speed. Off (default) passes FloppyU's own timing through, like XEiJ+t and XM6t.")
+                Text("FloppyU's read cache makes loading faster than real hardware. When on, MX68K approximates real-drive read timing (including disk rotation) to compensate. Off (default) passes FloppyU's own speed through, like XEiJ+t/XM6t.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -507,7 +507,7 @@ struct HardwareSettingsView: View {
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if floppyUWriteFastBinding.wrappedValue {
-                    Text("⚠ In Fast mode, if FloppyU later fails to write a sector, neither the emulator nor the guest is told, and the disk can be left with missing data. Wait until the drive's access lamp goes off before removing the disk, unplugging FloppyU, or quitting MX68K. Use Safe for disks you cannot afford to lose.")
+                    Text("⚠ In Fast mode, a later write failure is not reported, risking missing data. Wait for the access lamp to go off before ejecting, unplugging, or quitting. Use Safe for disks you can't afford to lose.")
                         .font(.subheadline)
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -642,7 +642,7 @@ struct HardwareSettingsView: View {
                 // P581: 注意文の先頭記号を `⚠` に統一。★リテラルを変えるとローカライズ
                 // キーも変わるため、MX68K/Localizable.xcstrings へ新リテラルの ja 訳を
                 // 必ず追加すること(追加漏れは ja 表示が英語へ後退する = 孤児化)。
-                Text("⚠ Expands internal battery-backed SRAM from the standard 16 KB to 64 KB, matching the real-hardware modification. The upper 48 KB is stored separately in sram_ext.dat. Takes effect after pressing Apply and then performing a hard reset (⌘R).")
+                Text("⚠ Expands battery-backed SRAM from 16 KB to 64 KB (matches the real-hardware mod); the upper 48 KB is stored in sram_ext.dat. Takes effect after Apply + hard reset (⌘R).")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -651,7 +651,7 @@ struct HardwareSettingsView: View {
                     emulatorViewModel.showSRAMClearConfirm = true
                 }
                 // P497: 同上(単一リテラル化。表示文言は不変)。
-                Text("Resets all battery-backed SRAM settings (machine type flags, memory switches, boot device) to factory defaults (ROM built-in defaults) — equivalent to removing the backup battery on real hardware. Takes effect after a reset.")
+                Text("Resets all battery-backed SRAM settings (machine type, memory switches, boot device) to factory defaults — equivalent to removing the backup battery. Takes effect after a reset.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -675,7 +675,7 @@ struct HardwareSettingsView: View {
                     Text("64 KB (mod)").tag(true)
                 }
                 // ★P706改訂1(2026-08-30): 文言をApply後の明示的Hard Reset必須へ更新(BIOSSettingsView.swift参照)。
-                Text("⚠ Expands internal battery-backed SRAM from the standard 16 KB to 64 KB, matching the real-hardware modification. The upper 48 KB is stored separately in sram_ext.dat. Takes effect after pressing Apply and then tapping Hard Reset.")
+                Text("⚠ Expands battery-backed SRAM from 16 KB to 64 KB (matches the real-hardware mod); the upper 48 KB is stored in sram_ext.dat. Takes effect after Apply + Hard Reset.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -686,7 +686,7 @@ struct HardwareSettingsView: View {
                 Button("Clear SRAM…", role: .destructive) {
                     iosViewModel.showSRAMClearConfirm = true
                 }
-                Text("Resets all battery-backed SRAM settings (machine type flags, memory switches, boot device) to factory defaults (ROM built-in defaults) — equivalent to removing the backup battery on real hardware. Takes effect after a reset.")
+                Text("Resets all battery-backed SRAM settings (machine type, memory switches, boot device) to factory defaults — equivalent to removing the backup battery. Takes effect after a reset.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

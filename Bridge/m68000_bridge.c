@@ -12,6 +12,7 @@
 #include "../Core/px68k/x68k/mfp.h"   /* P47-D: MFP[24] / MFP_IPRA..MFP_VR マクロ */
 #include "../Core/px68k/x68k/dmac.h"  /* P82-X-R CP-R-4: DMA[4] NIV/EIV の read-only スナップ */
 #include "../Core/px68k/x68k/crtc.h"  /* P214-R2: 表示ライン判定用の CRTC_VSTART/CRTC_VEND */
+#include "../Core/px68k/x68k/bg.h"    /* P1152 (D-153): BG_Regs[]/BG_VLINE 読取り専用参照 */
 #include "../Core/px68k/winx68k.h"    /* P214-R2: x68k_vline (書込時点の現在走査線) */
 #include "../Core/c68k/c68k.h"
 #include "EmulatorBridge.h"
@@ -1536,6 +1537,539 @@ void p214_r2_format_and_reset(char *buf, int len) {
     memset(s_p214_bk, 0, sizeof(s_p214_bk));
 }
 #endif /* P214_ENABLE */
+
+#if P1149_ENABLE
+/* [P1149-SCRW] (D-153) trace_Memory_WriteB/W の冒頭から、p436_res_write_note と同じ場所で
+ * 呼ぶ。read-only。CRTC R10-R13($E80014-$E8001B、crtc.c の TextScrollX/Y・GrphScrollX/Y[0])
+ * への CPU 経由の書込みを記録する。書込み値・CPU 実行・描画には一切干渉しない。
+ *
+ * 出力:
+ *  - 書込みごとに 1 行(上限 P1149_LOG_CAP 件)。派生値 phase の元になる生値
+ *    (ICount・cur_ic・HSYNC_CLK)と、範囲判定の元になる addr を同じ行に出す。
+ *  - [P1149-SCRW-HIST] を 300 フレームごとに 1 行(p806_io_wait_frame_end から呼ぶため
+ *    書込みが 0 件でも必ず出る —— writes_total=0 で「未観測」を明示する)。統計は
+ *    行数上限の影響を受けない全件の累積値。
+ *
+ * ライン当たり書込み回数(0/1/2/3+): 書込みイベントごとに前回の vl との差 delta を取り、
+ *   delta==0 → 現在ラインに加算(確定は次のライン移動時まで遅延)、
+ *   delta>=1 → 直前ラインを確定し、間の (delta-1) 本を 0 書込みラインとして加算。
+ *   前回書込みが直前フレームなら delta に前回時点の VLINE_TOTAL を足す(フィールド折返し)。
+ *   2 フレーム以上空いた・フレーム番号が戻った場合は 0 ライン加算をせず resync として数える。
+ *   最後に書込みのあったラインは次の書込みまで未確定(cur_line_open に出す)。
+ *
+ * 連続書込み間隔(cur_ic 差、同一フレーム内のみ): 直前フレームの clk_total*100/VLINE_TOTAL
+ *   (= MX の 1 ライン長、ICount 空間、line_x100)を基準に k = 四捨五入(間隔/ライン長) と
+ *   残差 r = 間隔 - k*ライン長 を求め、k を 0..7/8+、残差(k>=1 のみ)を 1 サイクル分解能
+ *   -20..+20 とその外側のオーバーフローに数える。VStep による期待間隔(1 ライン/2 ライン等)
+ *   に依存しないよう、中心を k 倍で取る形にしている。
+ *
+ * 限界: DMA 経由の書込みは trace_Memory_WriteB/W を通らないため対象外(src=CPU_only)。
+ *   cur_ic は m68000_current_icount() の命令境界精度の内挿値で、チャンク終端で数十サイクル
+ *   非単調にスナップバックしうる(負の間隔は iv_neg に数える)。 */
+int32_t m68000_current_icount(void);
+
+#define P1149_LOG_CAP   4000u
+#define P1149_RES_HALF  20
+static unsigned long long s_p1149_writes_total = 0;
+static uint32_t           s_p1149_logged       = 0;
+static int                s_p1149_marked       = 0;
+static int32_t            s_p1149_last_vl      = -1;
+static int                s_p1149_last_frame   = 0;
+static int32_t            s_p1149_last_vt      = 0;
+static uint32_t           s_p1149_cur_line_writes = 0;
+static unsigned long long s_p1149_linehist[4];
+static unsigned long long s_p1149_resync       = 0;
+static int                s_p1149_prev_valid   = 0;
+static int                s_p1149_prev_frame   = 0;
+static int32_t            s_p1149_prev_ic      = 0;
+static int32_t            s_p1149_line_x100    = 0;
+static int32_t            s_p1149_last_clk_total = 0;
+static unsigned long long s_p1149_iv_total = 0, s_p1149_iv_xframe = 0;
+static unsigned long long s_p1149_iv_neg = 0, s_p1149_iv_noline = 0;
+static unsigned long long s_p1149_iv_k[9];
+static unsigned long long s_p1149_iv_res[2 * P1149_RES_HALF + 1];
+static unsigned long long s_p1149_iv_res_under = 0, s_p1149_iv_res_over = 0;
+
+static void p1149_line_close(uint32_t writes) {
+    s_p1149_linehist[writes >= 3u ? 3u : writes]++;
+}
+
+static void p1149_scrollwrite_note(uint32_t addr_raw, uint32_t val, int is_word) {
+    uint32_t a = addr_raw & 0x00FFFFFFu;
+    if (a < 0xE80014u || a > 0xE8001Bu) return;
+
+    int     frame  = g_mx68k_frame_num;
+    int32_t vl     = x68k_vline;
+    int32_t vt     = VLINE_TOTAL;
+    int32_t ic_raw = ICount;
+    int32_t cur_ic = m68000_current_icount();
+    int32_t hs     = HSYNC_CLK;
+    int     reg    = (int)((a - 0xE80000u) >> 1);   /* 0x14→R10 … 0x1A→R13 */
+    s_p1149_writes_total++;
+
+    if (s_p1149_last_vl < 0) {
+        s_p1149_cur_line_writes = 1;
+    } else {
+        int     fd = frame - s_p1149_last_frame;
+        int32_t delta;
+        if (fd == 0)      delta = vl - s_p1149_last_vl;
+        else if (fd == 1) delta = vl - s_p1149_last_vl + s_p1149_last_vt;
+        else              delta = -1;
+        if (fd == 1 && delta <= 0) delta = -1;
+        if (delta == 0) {
+            s_p1149_cur_line_writes++;
+        } else if (delta > 0) {
+            p1149_line_close(s_p1149_cur_line_writes);
+            s_p1149_linehist[0] += (unsigned long long)(delta - 1);
+            s_p1149_cur_line_writes = 1;
+        } else {
+            p1149_line_close(s_p1149_cur_line_writes);
+            s_p1149_resync++;
+            s_p1149_cur_line_writes = 1;
+        }
+    }
+    s_p1149_last_vl    = vl;
+    s_p1149_last_frame = frame;
+    s_p1149_last_vt    = vt;
+
+    int     ivv = 0;
+    int32_t iv  = 0;
+    if (s_p1149_prev_valid && s_p1149_prev_frame == frame) {
+        ivv = 1;
+        iv  = s_p1149_prev_ic - cur_ic;   /* ICount はフレーム内で減少する */
+        s_p1149_iv_total++;
+        if (iv < 0) {
+            s_p1149_iv_neg++;
+        } else if (s_p1149_line_x100 <= 0) {
+            s_p1149_iv_noline++;
+        } else {
+            int64_t lx = s_p1149_line_x100;
+            int64_t k  = ((int64_t)iv * 100 + lx / 2) / lx;
+            s_p1149_iv_k[k >= 8 ? 8 : k]++;
+            if (k >= 1) {
+                int64_t r100 = (int64_t)iv * 100 - k * lx;
+                int64_t r    = (r100 >= 0) ? (r100 + 50) / 100 : -((-r100 + 50) / 100);
+                if (r < -P1149_RES_HALF)      s_p1149_iv_res_under++;
+                else if (r > P1149_RES_HALF)  s_p1149_iv_res_over++;
+                else                          s_p1149_iv_res[r + P1149_RES_HALF]++;
+            }
+        }
+    } else if (s_p1149_prev_valid) {
+        s_p1149_iv_xframe++;
+    }
+    s_p1149_prev_valid = 1;
+    s_p1149_prev_frame = frame;
+    s_p1149_prev_ic    = cur_ic;
+
+    if (!s_p1149_marked) {
+        s_p1149_marked = 1;
+        debug_log("[P1149-SCRW] window_begin range=0xE80014-0xE8001B(R10-R13) cap=%u "
+                  "src=CPU_only (DMA writes are not covered by this probe) "
+                  "cur_ic=m68000_current_icount\n", P1149_LOG_CAP);
+    }
+    if (s_p1149_logged < P1149_LOG_CAP) {
+        s_p1149_logged++;
+        int32_t phase = -1;
+        if (hs > 0) {
+            phase = cur_ic % hs;
+            if (phase < 0) phase += hs;
+        }
+        uint32_t pc = mx_cpu_get_pc() & 0x00FFFFFFu;
+        debug_log("[P1149-SCRW] n=%llu f=%d vl=%d vt=%d reg=R%d addr=0x%06x val=0x%04x pc=0x%06x "
+                  "ICount=%d cur_ic=%d HSYNC_CLK=%d phase=%d VStep=%u line_x100_prevf=%d "
+                  "ivv=%d iv=%d w=%d\n",
+                  s_p1149_writes_total, frame, (int)vl, (int)vt, reg, a, val, pc,
+                  (int)ic_raw, (int)cur_ic, (int)hs, (int)phase, (unsigned)CRTC_VStep,
+                  (int)s_p1149_line_x100, ivv, (int)iv, is_word);
+    }
+}
+
+/* p806_io_wait_frame_end から毎フレーム呼ぶ(frame_num++ の前、clk_total は ICount 空間の
+ * フレーム予算)。次フレームの間隔基準 line_x100 を更新し、300 フレームごとに累積統計を出す。 */
+static void p1149_frame_end(int frame_num, int clk_total) {
+    s_p1149_last_clk_total = clk_total;
+    if (clk_total > 0 && VLINE_TOTAL > 0)
+        s_p1149_line_x100 = (int32_t)(((int64_t)clk_total * 100) / VLINE_TOTAL);
+    if ((frame_num % 300) != 0) return;
+
+    char res[(2 * P1149_RES_HALF + 1) * 21 + 1];
+    int  off = 0;
+    res[0] = '\0';
+    for (int i = 0; i < 2 * P1149_RES_HALF + 1; i++) {
+        int w = snprintf(res + off, sizeof(res) - (size_t)off, "%s%llu",
+                         i ? "," : "", s_p1149_iv_res[i]);
+        if (w < 0 || off + w >= (int)sizeof(res)) break;
+        off += w;
+    }
+    debug_log("[P1149-SCRW-HIST] f=%d writes_total=%llu logged=%u cap=%u "
+              "lines_w0=%llu lines_w1=%llu lines_w2=%llu lines_w3p=%llu cur_line_open=%u resync=%llu "
+              "iv_total=%llu iv_xframe=%llu iv_neg=%llu iv_noline=%llu "
+              "iv_k=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu(k0..k7,k8p) "
+              "iv_res_under=%llu iv_res_over=%llu iv_res[-%d..+%d]=%s "
+              "clk_total=%d VLINE_TOTAL=%d line_x100=%d HSYNC_CLK=%d VStep=%u src=CPU_only\n",
+              frame_num, s_p1149_writes_total, s_p1149_logged, P1149_LOG_CAP,
+              s_p1149_linehist[0], s_p1149_linehist[1], s_p1149_linehist[2], s_p1149_linehist[3],
+              s_p1149_cur_line_writes, s_p1149_resync,
+              s_p1149_iv_total, s_p1149_iv_xframe, s_p1149_iv_neg, s_p1149_iv_noline,
+              s_p1149_iv_k[0], s_p1149_iv_k[1], s_p1149_iv_k[2], s_p1149_iv_k[3], s_p1149_iv_k[4],
+              s_p1149_iv_k[5], s_p1149_iv_k[6], s_p1149_iv_k[7], s_p1149_iv_k[8],
+              s_p1149_iv_res_under, s_p1149_iv_res_over, P1149_RES_HALF, P1149_RES_HALF, res,
+              (int)s_p1149_last_clk_total, (int)VLINE_TOTAL, (int)s_p1149_line_x100,
+              (int)HSYNC_CLK, (unsigned)CRTC_VStep);
+}
+#endif /* P1149_ENABLE */
+
+#if P1150_ENABLE
+/* P1150 (D-153): DMAC CCR への STR(bit7)書込みを捕捉し、起動時点のチャネル設定を記録する。
+ * 観測専用(DMA[] も書込み値も変更しない)。分母カウンタは無制限、生ログは 2000 行まで。 */
+static unsigned long long s_p1150_region_total = 0;
+static unsigned long long s_p1150_ccrwr_total   = 0;
+static unsigned long long s_p1150_str_total     = 0;
+static unsigned long long s_p1150_str_tvram     = 0;
+static unsigned long long s_p1150_str_gvram     = 0;
+static unsigned long long s_p1150_str_other     = 0;
+static unsigned long long s_p1150_str_chain     = 0;
+static uint32_t           s_p1150_dmacstart_logged = 0;
+
+static void p1150_dmacstart_note(uint32_t addr_raw, uint32_t val, int is_word) {
+    uint32_t a = addr_raw & 0x00FFFFFFu;
+    if (a < 0xE84000u || a > 0xE840FFu) return;
+    s_p1150_region_total++;
+    uint32_t off = (a - 0xE84000u) & 0x3Fu;
+    uint32_t ch  = (a - 0xE84000u) >> 6;
+
+    /* CCR(off=7)は奇数オフセットのため、ワード書込み(addr は偶数)では off+1 側が CCR になる。
+     * off と off+1 のどちらが CCR かでワードの上位/下位バイトを使い分ける。 */
+    uint32_t strval;
+    if (is_word) {
+        if (off == 0x07u)           strval = (val >> 8) & 0xFFu;   /* ワードの上位バイト = 先頭アドレス */
+        else if (off + 1u == 0x07u) strval = val & 0xFFu;          /* ワードの下位バイト = +1 アドレス */
+        else return;
+    } else {
+        if (off != 0x07u) return;
+        strval = val & 0xFFu;
+    }
+    s_p1150_ccrwr_total++;
+    if (!(strval & 0x80u)) return;
+    s_p1150_str_total++;
+
+    uint32_t ocr = DMA[ch].OCR, mar = DMA[ch].MAR & 0x00FFFFFFu, dar = DMA[ch].DAR & 0x00FFFFFFu;
+    uint32_t mtc = DMA[ch].MTC, scr = DMA[ch].SCR, dcr = DMA[ch].DCR;
+    int      chain = (ocr & 0x08u) ? 1 : 0;
+    const char *dir = (ocr & 0x80u) ? "dev2mem" : "mem2dev";
+    uint32_t dst = (ocr & 0x80u) ? mar : dar;
+    int dst_tvram = (dst >= 0xE00000u && dst <= 0xE7FFFFu) ? 1 : 0;
+    int dst_gvram = (dst >= 0xC00000u && dst <= 0xDFFFFFu) ? 1 : 0;
+    if (chain) s_p1150_str_chain++;
+    if (dst_tvram) s_p1150_str_tvram++;
+    else if (dst_gvram) s_p1150_str_gvram++;
+    else s_p1150_str_other++;
+
+    if (s_p1150_dmacstart_logged < 2000u) {
+        int32_t vl = x68k_vline;
+        uint32_t pc = (uint32_t)C68k_Get_PC(&C68K) & 0x00FFFFFFu;
+        debug_log("[P1150-DMACSTART] f=%d vl=%d pc=0x%06x ch=%u ocr=0x%02x mar=0x%06x dar=0x%06x "
+                  "mtc=%u scr=0x%02x dcr=0x%02x dir=%s chain=%d dst=0x%06x dst_tvram=%d dst_gvram=%d "
+                  "w=%d (count=%u)\n",
+                  g_mx68k_frame_num, (int)vl, pc, ch, ocr, mar, dar, mtc, scr, dcr, dir, chain,
+                  dst, dst_tvram, dst_gvram, is_word, ++s_p1150_dmacstart_logged);
+    }
+}
+
+/* P1150 (D-153): 全4チャネルの DMAC 生レジスタをフレーム終端でスナップする(p1150_frame_end から呼ぶ)。 */
+static void p1150_dmacsnap_note(int frame_num) {
+    int32_t vl = x68k_vline;
+    for (int ch = 0; ch < 4; ch++) {
+        debug_log("[P1150-DMACSNAP] f=%d vl=%d ch=%d csr=0x%02x ocr=0x%02x mar=0x%06x dar=0x%06x "
+                  "mtc=%u bar=0x%06x btc=%u\n",
+                  frame_num, (int)vl, ch, DMA[ch].CSR, DMA[ch].OCR,
+                  (unsigned)(DMA[ch].MAR & 0x00FFFFFFu), (unsigned)(DMA[ch].DAR & 0x00FFFFFFu),
+                  DMA[ch].MTC, (unsigned)(DMA[ch].BAR & 0x00FFFFFFu), DMA[ch].BTC);
+    }
+}
+
+/* P1150 (D-153): TVRAM($E00000-$E7FFFF)への CPU 書込みを記録する(p468_gvram_write_note の TVRAM 版)。 */
+static unsigned long long s_p1150_tvwr_total  = 0;
+static uint32_t           s_p1150_tvwr_logged = 0;
+
+static void p1150_tvram_write_note(uint32_t addr_raw, uint32_t val, int is_word) {
+    uint32_t a = addr_raw & 0x00FFFFFFu;
+    if (a < 0xE00000u || a > 0xE7FFFFu) return;
+    s_p1150_tvwr_total++;
+    if (s_p1150_tvwr_logged < 2000u) {
+        int32_t vl = x68k_vline;
+        uint32_t pc = (uint32_t)C68k_Get_PC(&C68K) & 0x00FFFFFFu;
+        debug_log("[P1150-TVRAMWR] f=%d vl=%d pc=0x%06x addr=0x%06x val=0x%04x w=%d (count=%u)\n",
+                  g_mx68k_frame_num, (int)vl, pc, a, val, is_word, ++s_p1150_tvwr_logged);
+    }
+}
+
+/* P1150 (D-153): 300 フレームごとに HIST 2 行と DMACSNAP 4 行を出力する。 */
+static void p1150_frame_end(int frame_num) {
+    if ((frame_num % 300) != 0) return;
+    debug_log("[P1150-DMACSTART-HIST] f=%d region_total=%llu ccrwr_total=%llu str_total=%llu "
+              "str_tvram=%llu str_gvram=%llu str_other=%llu str_chain=%llu logged=%u cap=2000\n",
+              frame_num, s_p1150_region_total, s_p1150_ccrwr_total, s_p1150_str_total,
+              s_p1150_str_tvram, s_p1150_str_gvram, s_p1150_str_other, s_p1150_str_chain,
+              s_p1150_dmacstart_logged);
+    debug_log("[P1150-TVRAMWR-HIST] f=%d total=%llu logged=%u cap=2000\n",
+              frame_num, s_p1150_tvwr_total, s_p1150_tvwr_logged);
+    p1150_dmacsnap_note(frame_num);
+}
+#endif /* P1150_ENABLE */
+
+#if P1151_ENABLE
+/* [P1151-BGSCRW] (D-153) trace_Memory_WriteB/W の冒頭から呼ぶ。read-only。
+ * BG0/BG1スクロールレジスタ(reg 0x00-0x07、$EB0800-$EB0807、一次資料:
+ * Core/px68k/x68k/bg.c:152-173のBG_Writeケース — reg 0x00-0x01=BG0ScrollX,
+ * 0x02-0x03=BG0ScrollY, 0x04-0x05=BG1ScrollX, 0x06-0x07=BG1ScrollY)への
+ * CPU経由の書込みを記録する。
+ *
+ * ★Fable5 T1監査(D-153 P1150→P1151、2026-11-28)で、P1149(CRTC R10-R13)・
+ *   P1150(TVRAM/DMAC)がいずれも表示に寄与していないアドレス範囲を監視して
+ *   いたと判明——FC68.Xは実際にはBG面でNES画面を描画しており、同一フレーム内で
+ *   BG0ScrollYが複数の値を取ることを既存プローブ([P349-BGSCROLL]・[P359-BGTILE])の
+ *   ログで確認済み(BG0Y=413→445@f=3600)。本プローブはP1149-SCRWの設計(ライン当たり
+ *   書込み回数・間隔k/残差ヒストグラム)をそのままこのアドレス範囲へ向け直したもの。
+ * ★P1150で発見したPC取得バグ(C68k_Get_PC(&C68K)直呼びはMusashiモードでPC=0固定)の
+ *   再発防止として、本プローブは必ずmx_cpu_get_pc()を使う(P1149と同じ、P1150とは異なる)。
+ *
+ * 出力:
+ *  - ★P1152: 書込みごとの即時出力はやめ、直近P1151_RING_SIZE件をリングバッファに保持する
+ *    (P1151の先頭N件固定上限は症状発生前に2度とも使い切っていたため)。
+ *  - [P1151-BGSCRW-HIST]を300フレームごとに1行(p806_io_wait_frame_endから呼ぶため
+ *    書込みが0件でも必ず出る)。統計はリングバッファ容量の影響を受けない全件の累積値。
+ *    logged=はリングバッファ内の保持件数(=min(writes_total, RING_SIZE))、cap=はRING_SIZE。
+ *  - HIST直後に[P1151-BGSCRW-RING]でリングバッファ内容を古い順にダンプする
+ *    (H-B1/H-B2判別用にCRTC_IntLine・MFP AER・CRTC_VSTART・BG_Regs[0x0f]/[0x11]・
+ *    BG_VLINEの生値を各エントリへ追加)。
+ *
+ * ライン当たり書込み回数・間隔k/残差ヒストグラムのアルゴリズムはP1149-SCRWと完全に
+ * 同一(p1149_scrollwrite_noteのコメント参照)——対象アドレス範囲のみが異なる。
+ *
+ * 限界: DMA経由の書込みは対象外(P1150でDMAC起動がTVRAM/GVRAM宛に発生していないことは
+ *   確認済みだが、BG VRAM/レジスタ宛のDMA転送は本プローブの対象外のまま)。 */
+/* ★Code Reviewで発見: m68000_current_icount() の唯一の前方宣言は従来 #if P1149_ENABLE
+ * ブロック内(旧1568行)にあった。P1149_ENABLE を1→0にするとこの宣言ごと消え、本関数の
+ * 実体定義(2294/2296行付近)より前に呼び出す本プローブが未宣言呼出しになりビルドが壊れる
+ * (C17/Clangでは警告でなくエラー)。P1149が行っていたのと同じ前方宣言をここに置く。 */
+int32_t m68000_current_icount(void);
+
+#define P1151_RES_HALF  20
+#define P1151_RING_SIZE 800u
+static unsigned long long s_p1151_writes_total = 0;
+static int                s_p1151_marked       = 0;
+
+typedef struct {
+    unsigned long long seq;
+    int      frame;
+    int32_t  vl, vt;
+    int      reg;
+    uint32_t addr, val, pc;
+    int32_t  ic_raw, cur_ic, hs, phase;
+    unsigned vstep;
+    int32_t  line_x100_prevf;
+    int      ivv, is_word;
+    int32_t  iv;
+    uint16_t intline;
+    uint8_t  aer;
+    uint16_t vstart;
+    uint8_t  bgreg0f, bgreg11;
+    int32_t  bgvline;
+} p1151_ring_entry_t;
+
+static p1151_ring_entry_t s_p1151_ring[P1151_RING_SIZE];
+static uint32_t           s_p1151_ring_head = 0;
+static int32_t            s_p1151_last_vl      = -1;
+static int                s_p1151_last_frame   = 0;
+static int32_t            s_p1151_last_vt      = 0;
+static uint32_t           s_p1151_cur_line_writes = 0;
+static unsigned long long s_p1151_linehist[4];
+static unsigned long long s_p1151_resync       = 0;
+static int                s_p1151_prev_valid   = 0;
+static int                s_p1151_prev_frame   = 0;
+static int32_t            s_p1151_prev_ic      = 0;
+static int32_t            s_p1151_line_x100    = 0;
+static int32_t            s_p1151_last_clk_total = 0;
+static unsigned long long s_p1151_iv_total = 0, s_p1151_iv_xframe = 0;
+static unsigned long long s_p1151_iv_neg = 0, s_p1151_iv_noline = 0;
+static unsigned long long s_p1151_iv_k[9];
+static unsigned long long s_p1151_iv_res[2 * P1151_RES_HALF + 1];
+static unsigned long long s_p1151_iv_res_under = 0, s_p1151_iv_res_over = 0;
+
+static void p1151_line_close(uint32_t writes) {
+    s_p1151_linehist[writes >= 3u ? 3u : writes]++;
+}
+
+static void p1151_bgscrollwrite_note(uint32_t addr_raw, uint32_t val, int is_word) {
+    uint32_t a = addr_raw & 0x00FFFFFFu;
+    if (a < 0xEB0800u || a > 0xEB0807u) return;
+
+    int     frame  = g_mx68k_frame_num;
+    int32_t vl     = x68k_vline;
+    int32_t vt     = VLINE_TOTAL;
+    int32_t ic_raw = ICount;
+    int32_t cur_ic = m68000_current_icount();
+    int32_t hs     = HSYNC_CLK;
+    int     reg    = (int)(a - 0xEB0800u);
+    s_p1151_writes_total++;
+
+    if (s_p1151_last_vl < 0) {
+        s_p1151_cur_line_writes = 1;
+    } else {
+        int     fd = frame - s_p1151_last_frame;
+        int32_t delta;
+        if (fd == 0)      delta = vl - s_p1151_last_vl;
+        else if (fd == 1) delta = vl - s_p1151_last_vl + s_p1151_last_vt;
+        else              delta = -1;
+        if (fd == 1 && delta <= 0) delta = -1;
+        if (delta == 0) {
+            s_p1151_cur_line_writes++;
+        } else if (delta > 0) {
+            p1151_line_close(s_p1151_cur_line_writes);
+            s_p1151_linehist[0] += (unsigned long long)(delta - 1);
+            s_p1151_cur_line_writes = 1;
+        } else {
+            p1151_line_close(s_p1151_cur_line_writes);
+            s_p1151_resync++;
+            s_p1151_cur_line_writes = 1;
+        }
+    }
+    s_p1151_last_vl    = vl;
+    s_p1151_last_frame = frame;
+    s_p1151_last_vt    = vt;
+
+    int     ivv = 0;
+    int32_t iv  = 0;
+    if (s_p1151_prev_valid && s_p1151_prev_frame == frame) {
+        ivv = 1;
+        iv  = s_p1151_prev_ic - cur_ic;
+        s_p1151_iv_total++;
+        if (iv < 0) {
+            s_p1151_iv_neg++;
+        } else if (s_p1151_line_x100 <= 0) {
+            s_p1151_iv_noline++;
+        } else {
+            int64_t lx = s_p1151_line_x100;
+            int64_t k  = ((int64_t)iv * 100 + lx / 2) / lx;
+            s_p1151_iv_k[k >= 8 ? 8 : k]++;
+            if (k >= 1) {
+                int64_t r100 = (int64_t)iv * 100 - k * lx;
+                int64_t r    = (r100 >= 0) ? (r100 + 50) / 100 : -((-r100 + 50) / 100);
+                if (r < -P1151_RES_HALF)      s_p1151_iv_res_under++;
+                else if (r > P1151_RES_HALF)  s_p1151_iv_res_over++;
+                else                          s_p1151_iv_res[r + P1151_RES_HALF]++;
+            }
+        }
+    } else if (s_p1151_prev_valid) {
+        s_p1151_iv_xframe++;
+    }
+    s_p1151_prev_valid = 1;
+    s_p1151_prev_frame = frame;
+    s_p1151_prev_ic    = cur_ic;
+
+    if (!s_p1151_marked) {
+        s_p1151_marked = 1;
+        debug_log("[P1151-BGSCRW] window_begin range=0xEB0800-0xEB0807(BG0X/BG0Y/BG1X/BG1Y) "
+                  "ring_size=%u src=CPU_only (DMA writes are not covered by this probe) "
+                  "cur_ic=m68000_current_icount "
+                  "(P1152: ring buffer — most recent ring_size writes dumped every 300 frames "
+                  "via [P1151-BGSCRW-HIST]/[P1151-BGSCRW-RING], replacing P1151's fixed-cap "
+                  "first-N logging which exhausted before the symptom window twice)\n",
+                  P1151_RING_SIZE);
+    }
+    {
+        int32_t phase = -1;
+        if (hs > 0) {
+            phase = cur_ic % hs;
+            if (phase < 0) phase += hs;
+        }
+        p1151_ring_entry_t *e = &s_p1151_ring[s_p1151_ring_head % P1151_RING_SIZE];
+        e->seq      = s_p1151_writes_total;
+        e->frame    = frame;
+        e->vl       = vl;
+        e->vt       = vt;
+        e->reg      = reg;
+        e->addr     = a;
+        e->val      = val;
+        e->pc       = mx_cpu_get_pc() & 0x00FFFFFFu;
+        e->ic_raw   = ic_raw;
+        e->cur_ic   = cur_ic;
+        e->hs       = hs;
+        e->phase    = phase;
+        e->vstep    = (unsigned)CRTC_VStep;
+        e->line_x100_prevf = s_p1151_line_x100;
+        e->ivv      = ivv;
+        e->iv       = iv;
+        e->is_word  = is_word;
+        /* P1152: H-B1/H-B2判別用の生値 */
+        e->intline  = CRTC_IntLine;
+        e->aer      = MFP[MFP_AER];
+        e->vstart   = CRTC_VSTART;
+        e->bgreg0f  = BG_Regs[0x0f];
+        e->bgreg11  = BG_Regs[0x11];
+        e->bgvline  = BG_VLINE;
+        s_p1151_ring_head++;
+    }
+}
+
+static void p1151_ring_dump(int frame_num) {
+    unsigned long long total64 = s_p1151_writes_total;
+    uint32_t avail = (total64 < P1151_RING_SIZE) ? (uint32_t)total64 : P1151_RING_SIZE;
+    uint32_t start = (total64 < P1151_RING_SIZE) ? 0u : (s_p1151_ring_head % P1151_RING_SIZE);
+    debug_log("[P1151-BGSCRW-RING] dump_begin f=%d entries=%u ring_size=%u "
+              "(most recent %u writes, oldest first)\n",
+              frame_num, avail, P1151_RING_SIZE, avail);
+    for (uint32_t i = 0; i < avail; i++) {
+        p1151_ring_entry_t *e = &s_p1151_ring[(start + i) % P1151_RING_SIZE];
+        debug_log("[P1151-BGSCRW] n=%llu f=%d vl=%d vt=%d reg=0x%02x addr=0x%06x val=0x%04x "
+                  "pc=0x%06x ICount=%d cur_ic=%d HSYNC_CLK=%d phase=%d VStep=%u "
+                  "line_x100_prevf=%d ivv=%d iv=%d w=%d "
+                  "intline=%u aer=0x%02x vstart=%u bgreg0f=0x%02x bgreg11=0x%02x bgvline=%d\n",
+                  e->seq, e->frame, (int)e->vl, (int)e->vt, e->reg, e->addr, e->val, e->pc,
+                  (int)e->ic_raw, (int)e->cur_ic, (int)e->hs, (int)e->phase, e->vstep,
+                  (int)e->line_x100_prevf, e->ivv, (int)e->iv, e->is_word,
+                  (unsigned)e->intline, e->aer, (unsigned)e->vstart,
+                  e->bgreg0f, e->bgreg11, (int)e->bgvline);
+    }
+    debug_log("[P1151-BGSCRW-RING] dump_end f=%d\n", frame_num);
+}
+
+static void p1151_frame_end(int frame_num, int clk_total) {
+    s_p1151_last_clk_total = clk_total;
+    if (clk_total > 0 && VLINE_TOTAL > 0)
+        s_p1151_line_x100 = (int32_t)(((int64_t)clk_total * 100) / VLINE_TOTAL);
+    if ((frame_num % 300) != 0) return;
+
+    char res[(2 * P1151_RES_HALF + 1) * 21 + 1];
+    int  off = 0;
+    res[0] = '\0';
+    for (int i = 0; i < 2 * P1151_RES_HALF + 1; i++) {
+        int w = snprintf(res + off, sizeof(res) - (size_t)off, "%s%llu",
+                         i ? "," : "", s_p1151_iv_res[i]);
+        if (w < 0 || off + w >= (int)sizeof(res)) break;
+        off += w;
+    }
+    debug_log("[P1151-BGSCRW-HIST] f=%d writes_total=%llu logged=%u cap=%u "
+              "lines_w0=%llu lines_w1=%llu lines_w2=%llu lines_w3p=%llu cur_line_open=%u resync=%llu "
+              "iv_total=%llu iv_xframe=%llu iv_neg=%llu iv_noline=%llu "
+              "iv_k=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu(k0..k7,k8p) "
+              "iv_res_under=%llu iv_res_over=%llu iv_res[-%d..+%d]=%s "
+              "clk_total=%d VLINE_TOTAL=%d line_x100=%d HSYNC_CLK=%d VStep=%u src=CPU_only\n",
+              frame_num, s_p1151_writes_total,
+              (uint32_t)((s_p1151_writes_total < P1151_RING_SIZE) ? s_p1151_writes_total : P1151_RING_SIZE),
+              P1151_RING_SIZE,
+              s_p1151_linehist[0], s_p1151_linehist[1], s_p1151_linehist[2], s_p1151_linehist[3],
+              s_p1151_cur_line_writes, s_p1151_resync,
+              s_p1151_iv_total, s_p1151_iv_xframe, s_p1151_iv_neg, s_p1151_iv_noline,
+              s_p1151_iv_k[0], s_p1151_iv_k[1], s_p1151_iv_k[2], s_p1151_iv_k[3], s_p1151_iv_k[4],
+              s_p1151_iv_k[5], s_p1151_iv_k[6], s_p1151_iv_k[7], s_p1151_iv_k[8],
+              s_p1151_iv_res_under, s_p1151_iv_res_over, P1151_RES_HALF, P1151_RES_HALF, res,
+              (int)s_p1151_last_clk_total, (int)VLINE_TOTAL, (int)s_p1151_line_x100,
+              (int)HSYNC_CLK, (unsigned)CRTC_VStep);
+    p1151_ring_dump(frame_num);
+}
+#endif /* P1151_ENABLE */
 
 #ifndef P468_ENABLE
 #define P468_ENABLE 0   /* ★P533: D-40調査(H2)の実測のため、このサイクル限定で一時的に 1 へ戻した。
@@ -27743,9 +28277,19 @@ static void trace_Memory_WriteB(const uint32_t addr, uint32_t val) {
 #if P436_ENABLE
     p436_res_write_note(addr, val, 0);
 #endif
+#if P1149_ENABLE
+    p1149_scrollwrite_note(addr, val, 0);   /* P1149 (D-153): CRTC R10-R13 書込み観測(read-only) */
+#endif
 #if P468_ENABLE
     p468_gvram_write_note(addr, val, 0);
     p468_crtcop_write_note(addr, val, 0);
+#endif
+#if P1150_ENABLE
+    p1150_dmacstart_note(addr, val, 0);     /* P1150 (D-153): DMAC STR 起動観測(read-only) */
+    p1150_tvram_write_note(addr, val, 0);   /* P1150 (D-153): TVRAM 書込み観測(read-only) */
+#endif
+#if P1151_ENABLE
+    p1151_bgscrollwrite_note(addr, val, 0);   /* P1151 (D-153): BG0/BG1スクロールレジスタ書込み観測(read-only) */
 #endif
     /* P479 (D-41症状1): OPM レジスタ書込みの shadow 記録。★永続機能であり
      * 診断プローブではないため、いかなる #if Pxxx_ENABLE ガードの内側にも
@@ -28635,9 +29179,19 @@ static void trace_Memory_WriteW(const uint32_t addr_raw, uint32_t val) {
 #if P436_ENABLE
     p436_res_write_note(addr, val, 1);
 #endif
+#if P1149_ENABLE
+    p1149_scrollwrite_note(addr, val, 1);   /* P1149 (D-153): CRTC R10-R13 書込み観測(read-only) */
+#endif
 #if P468_ENABLE
     p468_gvram_write_note(addr, val, 1);
     p468_crtcop_write_note(addr, val, 1);
+#endif
+#if P1150_ENABLE
+    p1150_dmacstart_note(addr, val, 1);     /* P1150 (D-153): DMAC STR 起動観測(read-only) */
+    p1150_tvram_write_note(addr, val, 1);   /* P1150 (D-153): TVRAM 書込み観測(read-only) */
+#endif
+#if P1151_ENABLE
+    p1151_bgscrollwrite_note(addr, val, 1);   /* P1151 (D-153): BG0/BG1スクロールレジスタ書込み観測(read-only) */
 #endif
     /* P479 (D-41症状1): word 書込み側の shadow 記録。★上の WriteB 側と同じく
      * 無条件位置(#if ガードの外)に置くこと。read-only。 */
@@ -30998,6 +31552,15 @@ void p806_io_wait_frame_end(int frame_num, int clk_total, int total_executed) {
     (void)clk_total; (void)total_executed;
 #endif
     p976_refresh_frame_end(frame_num);
+#if P1149_ENABLE
+    p1149_frame_end(frame_num, clk_total);   /* P1149 (D-153): 間隔基準の更新と [P1149-SCRW-HIST] */
+#endif
+#if P1150_ENABLE
+    p1150_frame_end(frame_num);   /* P1150 (D-153): [P1150-*-HIST] と [P1150-DMACSNAP] */
+#endif
+#if P1151_ENABLE
+    p1151_frame_end(frame_num, clk_total);   /* P1151 (D-153): 間隔基準の更新と [P1151-BGSCRW-HIST] */
+#endif
 }
 
 /* P808: [P808-CHUNKHIST] の pc= 用。[P806-IOWAIT] と同じ取得法にそろえるため、

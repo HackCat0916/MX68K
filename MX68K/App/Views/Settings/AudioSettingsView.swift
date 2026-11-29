@@ -120,16 +120,16 @@ struct AudioSettingsView: View {
                 // P581: 日本語リテラル直書き(英語モードでも日本語が出ていた)を
                 // 「英語ソース + xcstrings の ja 訳」という他タブと同じ方式へ揃える。
                 #if os(macOS)
-                Text("⚠ Supports PCM 2ch + FM (YMF288) 6ch + SSG 3ch. FM and SSG can be inspected in the Sound Monitor. Takes effect after pressing Apply and then performing a hard reset (⌘R).")
+                Text("⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3ch. Inspect FM/SSG in the Sound Monitor. Takes effect after Apply + hard reset (⌘R).")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 #else
-                Text("⚠ Supports PCM 2ch + FM (YMF288) 6ch + SSG 3ch. Takes effect after pressing Apply and then tapping Hard Reset.")
+                Text("⚠ PCM 2ch + FM (YMF288) 6ch + SSG 3ch. Takes effect after Apply + Hard Reset.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 #endif
                 #if os(iOS)
-                Text("⚠ Adds YMF288 FM (6ch) + SSG (3ch) synthesis on top of the base ADPCM audio. On some iPad models it may increase the chance of audio stutter or dropouts — if so, disable it.")
+                Text("⚠ Adds FM/SSG synthesis on top of ADPCM. May cause audio stutter on some iPad models — disable it if so.")
                     .font(.subheadline).foregroundColor(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 #endif
@@ -139,11 +139,11 @@ struct AudioSettingsView: View {
                 Toggle("MIDI Board (CZ-6BM1)", isOn: $settingsViewModel.midiEnabled)
                 if settingsViewModel.mercuryUnit && settingsViewModel.midiEnabled {
                     #if os(macOS)
-                    Text("⚠ With the Mercury Unit installed, the MIDI board uses interrupt level 2 (equivalent to setting DIP switch 1-1 to OFF on the real board). Takes effect after pressing Apply and then performing a hard reset (⌘R).")
+                    Text("⚠ With Mercury Unit installed, the MIDI board uses interrupt level 2 (DIP switch 1-1 OFF equivalent). Takes effect after Apply + hard reset (⌘R).")
                         .font(.subheadline).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     #else
-                    Text("⚠ With the Mercury Unit installed, the MIDI board uses interrupt level 2 (equivalent to setting DIP switch 1-1 to OFF on the real board). Takes effect after pressing Apply and then tapping Hard Reset.")
+                    Text("⚠ With Mercury Unit installed, the MIDI board uses interrupt level 2 (DIP switch 1-1 OFF equivalent). Takes effect after Apply + Hard Reset.")
                         .font(.subheadline).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     #endif
@@ -199,8 +199,8 @@ struct AudioSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     Stepper("Output Delay: \(settingsViewModel.midiDelayMs) ms",
-                            value: $settingsViewModel.midiDelayMs, in: 0...1000, step: 10)
-                    Text("⚠ For reference: XM6 defaults to 84 ms (28 ms in the TypeG build). 0 = no delay (the MX68K default).")
+                            value: $settingsViewModel.midiDelayMs, in: 0...1000, step: 1)
+                    Text("⚠ 65 ms (the MX68K default) suits the internal MT-32. For reference, XM6 defaults to 84 ms (28 ms in TypeG).")
                         .font(.subheadline).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -322,7 +322,7 @@ struct AudioSettingsView: View {
         // P827: mt32emu_set_partial_count。次回の再構成(Apply)時にのみ反映される。
         Stepper("Max Partials: \(settingsViewModel.mt32PartialCount)",
                 value: $settingsViewModel.mt32PartialCount, in: 1...256)
-        Text("⚠ Takes effect after pressing Apply. 32 (the default) matches the real MT-32 hardware. Increasing it can reduce notes cutting off when too many partials play at once, but no longer matches real hardware behavior.")
+        Text("⚠ Takes effect after Apply. 32 (default) matches real MT-32 hardware; higher values reduce note cutoffs but diverge from real hardware.")
             .font(.subheadline).foregroundColor(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         // P1006: 内蔵 MT-32 専用の出力音量(mt32emu_set_output_gain)。Max Partials と異なり
@@ -353,7 +353,7 @@ struct AudioSettingsView: View {
         TimelineView(.periodic(from: .now, by: 1.0)) { _ in
             mt32StatusRow(mx68k_mt32_get_status())
         }
-        Text("⚠ Roland MT-32 / CM-32L ROMs are not included. Select your own Control and PCM ROM files; the file names do not matter (the ROM type is identified by its contents).")
+        Text("⚠ Roland MT-32 / CM-32L ROMs are not included. Select your own Control and PCM ROM files — file names don't matter, content is auto-detected.")
             .font(.subheadline).foregroundColor(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -485,7 +485,7 @@ struct AudioSettingsView: View {
         TimelineView(.periodic(from: .now, by: 1.0)) { _ in
             sc55StatusRow(mx68k_sc55_get_status())
         }
-        Text("⚠ Roland SC-55 (mk1) ROMs are not included. Select your own five ROM files (typically sc55_rom1.bin, sc55_rom2.bin, sc55_waverom1.bin–sc55_waverom3.bin).")
+        Text("⚠ Roland SC-55 (mk1) ROMs are not included. Select your own five ROM files (sc55_rom1/2.bin, sc55_waverom1–3.bin).")
             .font(.subheadline).foregroundColor(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         Text("⚠ The SC-55 is silent for about 0.3 seconds right after it is enabled and right after a hard reset, while its firmware starts up.")
