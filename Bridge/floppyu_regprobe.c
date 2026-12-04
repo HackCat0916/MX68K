@@ -33,6 +33,7 @@
 #include "fdc.h"              /* 元の FDC_Read/FDC_Write(マクロ無効化済み) */
 #include "mx_cpu_iface.h"     /* mx_cpu_get_pc() */
 #include "fd_latency_experiment.h"   /* P959: mx68k_fdlat_fdc_pre()/_post() */
+#include "fd_seek_timing.h"          /* P1169: mx68k_fdseek_core_write() */
 
 extern void debug_log(const char* fmt, ...);   /* Bridge/EmulatorBridge.c で定義 */
 extern int  g_mx68k_frame_num;                 /* フレームカウンタ(EmulatorBridge.c で定義) */
@@ -335,8 +336,17 @@ uint8_t FASTCALL mx68k_floppyu_fdc_read_probe(uint32_t adr)
     if (kind == 1 && mx68k_fdlat_should_block_data()) {
         ret = 0xff;                         /* P961: FDC_Read を呼ばない(rdptr/rdnum 副作用回避) */
     } else {
+        /* P1181: READ DIAG が open 中の $E94003 だけ、FDC_Read の前に DataReady/MSR を採取する(読取りのみ) */
+        int     dg_dr  = -1;
+        uint8_t dg_msr = 0;
+        if (kind == 1 && mx68k_fddiag_active()) {
+            dg_dr  = FDC_IsDataReady() ? 1 : 0;
+            dg_msr = FDC_Read(0xE94001u);
+        }
         ret = FDC_Read(adr);
+        mx68k_fddiag_note_read(adr, ret, dg_dr, dg_msr);   /* P1181: 加算は常時、採取は open 中のみ */
         if (kind == 0) ret = mx68k_fdlat_filter_status(ret);
+        if (kind == 0 && mx68k_fdseek_holding()) mx68k_fdseek_note_msr_read();   /* P1169: 計数のみ */
     }
     mx68k_fdlat_fdc_post(pre, kind, 1);
     /* P939/P942 プローブには加工後の値(ゲストが実際に見た値)を渡す */
@@ -358,7 +368,7 @@ void FASTCALL mx68k_floppyu_fdc_write_probe(uint32_t adr, uint8_t data)
     if (p942_env_check()) {
         p942_on_write(adr, data);
     }
-    FDC_Write(adr, data);
+    mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_PROBE);   /* P1169: Seek/Recal 完了のゲスト時間待ち */
     mx68k_fdlat_fdc_post(pre, p939_kind_of(adr), 0);
 }
 

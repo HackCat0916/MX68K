@@ -254,8 +254,10 @@
 		A697C01D0000000000000001 /* VideoRecordingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A697C01D0000000000000002 /* VideoRecordingService.swift */; };
 		A701C01D0000000000000001 /* AboutPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A701C01D0000000000000002 /* AboutPanel.swift */; };
 		A761B01D0000000000000003 /* AudioSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A183B01D0000000000000002 /* AudioSettingsView.swift */; };
+		A1164C01D000000000000003 /* GeneralSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A188C01D0000000000000012 /* GeneralSettingsView.swift */; };
 		F939A0000000000000000003 /* floppyu_regprobe.c in Sources */ = {isa = PBXBuildFile; fileRef = F939A0000000000000000001 /* floppyu_regprobe.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F940A0000000000000000003 /* fd_latency_experiment.c in Sources */ = {isa = PBXBuildFile; fileRef = F940A0000000000000000001 /* fd_latency_experiment.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
+		F1169A000000000000000003 /* fd_seek_timing.c in Sources */ = {isa = PBXBuildFile; fileRef = F1169A000000000000000001 /* fd_seek_timing.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F945A0000000000000000003 /* floppyu_usb_transport.c in Sources */ = {isa = PBXBuildFile; fileRef = F945A0000000000000000001 /* floppyu_usb_transport.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F1004A000000000000000003 /* floppyu_vslice.c in Sources */ = {isa = PBXBuildFile; fileRef = F1004A000000000000000001 /* floppyu_vslice.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F949A0000000000000000003 /* floppyu_fdc_passthrough_probe.c in Sources */ = {isa = PBXBuildFile; fileRef = F949A0000000000000000001 /* floppyu_fdc_passthrough_probe.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
@@ -289,6 +291,7 @@
 		BDB286676734A7ED2C6C6735 /* TVF.cpp in Sources */ = {isa = PBXBuildFile; fileRef = AD9AAA32EEE56B7F65670D31 /* TVF.cpp */; settings = {COMPILER_FLAGS = "-DMT32EMU_WITH_INTERNAL_RESAMPLER -DMT32EMU_WITH_STD_SNPRINTF"; }; };
 		F939A0000000000000000004 /* floppyu_regprobe.c in Sources */ = {isa = PBXBuildFile; fileRef = F939A0000000000000000001 /* floppyu_regprobe.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F940A0000000000000000004 /* fd_latency_experiment.c in Sources */ = {isa = PBXBuildFile; fileRef = F940A0000000000000000001 /* fd_latency_experiment.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
+		F1169A000000000000000004 /* fd_seek_timing.c in Sources */ = {isa = PBXBuildFile; fileRef = F1169A000000000000000001 /* fd_seek_timing.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F945A0000000000000000004 /* floppyu_usb_transport.c in Sources */ = {isa = PBXBuildFile; fileRef = F945A0000000000000000001 /* floppyu_usb_transport.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F1004A000000000000000004 /* floppyu_vslice.c in Sources */ = {isa = PBXBuildFile; fileRef = F1004A000000000000000001 /* floppyu_vslice.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F949A0000000000000000004 /* floppyu_fdc_passthrough_probe.c in Sources */ = {isa = PBXBuildFile; fileRef = F949A0000000000000000001 /* floppyu_fdc_passthrough_probe.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
@@ -658,6 +661,8 @@
 		F939A0000000000000000002 /* floppyu_regprobe_shim.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = floppyu_regprobe_shim.h; sourceTree = "<group>"; };
 		F940A0000000000000000001 /* fd_latency_experiment.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = fd_latency_experiment.c; sourceTree = "<group>"; };
 		F940A0000000000000000002 /* fd_latency_experiment.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = fd_latency_experiment.h; sourceTree = "<group>"; };
+		F1169A000000000000000001 /* fd_seek_timing.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = fd_seek_timing.c; sourceTree = "<group>"; };
+		F1169A000000000000000002 /* fd_seek_timing.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = fd_seek_timing.h; sourceTree = "<group>"; };
 		F945A0000000000000000001 /* floppyu_usb_transport.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = floppyu_usb_transport.c; sourceTree = "<group>"; };
 		F949A0000000000000000001 /* floppyu_fdc_passthrough_probe.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = floppyu_fdc_passthrough_probe.c; sourceTree = "<group>"; };
 		F945A0000000000000000002 /* floppyu_usb_transport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = floppyu_usb_transport.h; sourceTree = "<group>"; };
@@ -930,6 +935,8 @@
 				F939A0000000000000000002 /* floppyu_regprobe_shim.h */,
 				F940A0000000000000000001 /* fd_latency_experiment.c */,
 				F940A0000000000000000002 /* fd_latency_experiment.h */,
+				F1169A000000000000000001 /* fd_seek_timing.c */,
+				F1169A000000000000000002 /* fd_seek_timing.h */,
 				F945A0000000000000000001 /* floppyu_usb_transport.c */,
 				F945A0000000000000000002 /* floppyu_usb_transport.h */,
 				F1004A000000000000000001 /* floppyu_vslice.c */,
@@ -1713,6 +1720,7 @@
 				A7B8C9D0E1F2A3B4C5D6E7F8 /* sasi_io_cache.c in Sources */,
 				F939A0000000000000000003 /* floppyu_regprobe.c in Sources */,
 				F940A0000000000000000003 /* fd_latency_experiment.c in Sources */,
+				F1169A000000000000000003 /* fd_seek_timing.c in Sources */,
 				F945A0000000000000000003 /* floppyu_usb_transport.c in Sources */,
 				F1004A000000000000000003 /* floppyu_vslice.c in Sources */,
 				F949A0000000000000000003 /* floppyu_fdc_passthrough_probe.c in Sources */,
@@ -1833,6 +1841,7 @@
 				BE937DDEF6064406A90FBAEB /* sasi_io_cache.c in Sources */,
 				F939A0000000000000000004 /* floppyu_regprobe.c in Sources */,
 				F940A0000000000000000004 /* fd_latency_experiment.c in Sources */,
+				F1169A000000000000000004 /* fd_seek_timing.c in Sources */,
 				F945A0000000000000000004 /* floppyu_usb_transport.c in Sources */,
 				F1004A000000000000000004 /* floppyu_vslice.c in Sources */,
 				F949A0000000000000000004 /* floppyu_fdc_passthrough_probe.c in Sources */,
@@ -1869,6 +1878,7 @@
 				13D816183C7688F965FE9E56 /* BIOSSettingsView.swift in Sources */,
 				3D97BEC13189BE762D610A87 /* HardwareSettingsView.swift in Sources */,
 				A761B01D0000000000000003 /* AudioSettingsView.swift in Sources */,
+				A1164C01D000000000000003 /* GeneralSettingsView.swift in Sources */,
 				273A3B0841D339A2B3163190 /* IOSSettingsPresentation.swift in Sources */,
 				0476CDA09169A17EA37FBE44 /* SoftKeyboardView.swift in Sources */,
 				E819519B0D00009DD92427B3 /* SASISettingsView.swift in Sources */,

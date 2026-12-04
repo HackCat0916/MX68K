@@ -185,6 +185,8 @@ private func audioCallback(
     // P826: 内蔵 SC-55 も同じ位置(volume/mute・録画より前)で加算する。こちらはコアを直接
     // 呼ばず、専用ワーカーが埋めた出力リングを読むだけ(ロック無し、無効時・iOS では何も足さない)。
     mx68k_sc55_render_mix(ptr, Int32(frames))
+    // P1160: FDDアクセス音もMT-32/SC-55と同じ位置(音量/ミュート・録画より前)で加算する。
+    mx68k_fdd_sound_render_mix(ptr, Int32(frames), Int32(engine.currentSampleRate))
     let n = frames * 2   // ステレオ: 1 フレームあたり Int16 × 2
     if !engine.enabled {
         for i in 0..<n { ptr[i] = 0 }

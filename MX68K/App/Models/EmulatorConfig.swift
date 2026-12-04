@@ -84,6 +84,7 @@ struct AudioConfig: Codable {
     // 操作しないユーザーの聴感上の挙動は変わらない。
     var adpcmVolume: Int = 15
     var opmVolume: Int = 16
+    var fddAccessSound: Bool = false   // P1160: FDDアクセス音(シーク音)、既定OFF
 
     init() {}   // init(from:) を書くとメンバワイズ init が消えるため必須
 
@@ -99,6 +100,7 @@ struct AudioConfig: Codable {
         sampleRate  = try c.decodeIfPresent(Int.self, forKey: .sampleRate) ?? 44100
         adpcmVolume = try c.decodeIfPresent(Int.self, forKey: .adpcmVolume) ?? 15
         opmVolume   = try c.decodeIfPresent(Int.self, forKey: .opmVolume) ?? 16
+        fddAccessSound = try c.decodeIfPresent(Bool.self, forKey: .fddAccessSound) ?? false
     }
 }
 

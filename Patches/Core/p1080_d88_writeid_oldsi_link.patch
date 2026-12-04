@@ -11,7 +11,7 @@
 #   (iii) 同系先例: MPX68K 42fc340 X68000 Shared/px68k/x68k/disk_d88.c:80-115 D88_SetFD(ループ外で oldsi=NULL、ループ内で無条件 oldsi=si)
 # 実測根拠: [runtime log] P1077 d121_hang_debug.log seq=29〜32(R=1 書込み+読返し成功 → R=2 WRITE DATA で停止)/
 #   P1079 T-2b(D-124 修正後)で R=2 WRITE DATA が2回とも失敗(seq=10〜19、23〜32)。
-#   修正前の直接ダンプ([runtime dump]): P1079 が書き戻した /Users/toshinari/Desktop/X68K/blank_test.d88
+#   修正前の直接ダンプ([runtime dump]): P1079 が書き戻した $HOME/Desktop/X68K/blank_test.d88
 #   (161,888 バイト、sha256 4a1e2804c5fc0af07e1b3e6d7dfca3b826caeb1bc296e854f6bd7f288294df0f)を解析し
 #   nonzero_tracks=155、actual_sectors_per_track_hist={1: 155}、sectors_field_hist={8: 155}(P1080 Fix Plan「Class B条件(a)」に生出力)。
 #   修正後の直接ダンプは P1080 T-4 で取得(取得後に追記)
@@ -38,9 +38,9 @@
 #   注意: 修正後に FORMAT した .d88 を MX で再度開くと D88_SetFD の sct>=1 経路(D-125)を必ず通る(D-125 は別サイクルで扱う)。
 #
 # 版固定(本パッチ作成時に実行した生出力):
-#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp" /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp" $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   | fa84af130e95bf819c314c03afcb0cef47b114e91ba2c628c2ce602af27a2946  /Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp
-#   | 7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   | 7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   $ git -C "/Volumes/WD 8TB HDD/Develop/px68k" rev-parse HEAD
 #   | 74ddbb37b4e12b77362a4e12f28ceb5aaa593684
 #   $ git -C "/Volumes/WD 8TB HDD/Develop/px68k-libretro" rev-parse HEAD
@@ -192,7 +192,7 @@
 #   |     }
 #
 # --- XEiJ xeij/FDC.java:3355-3386(fduWriteIdEPhaseEnd の ID 表ループ: 全エントリの該当セクタを充填)
-#   $ sed -n 3355,3386p /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
+#   $ sed -n 3355,3386p $HOME/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
 #   |       for (int i = 0; i < fdcLimit; i += 4) {
 #   |         fduPCN = fdcTempBuffer[i    ] & 255;
 #   |         if (FDC_DEBUG_TRACE && fdcDebugLogOn) {

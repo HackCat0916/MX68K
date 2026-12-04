@@ -1,7 +1,10 @@
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 
 struct GeneralSettingsView: View {
+    #if os(macOS)
     @AppStorage("appLanguage") private var appLanguage = "system"
     @AppStorage("screenshotDirectory") private var screenshotDir = ""
     // P697: 動画録画の保存先(screenshotDirectory と同型 —— 空 = 既定 ~/Movies/MX68K)。
@@ -15,6 +18,7 @@ struct GeneralSettingsView: View {
     // 既定OFF(iOSの挙動[P706 §C-2、一時停止しない]に合わせる、ユーザー指示)。
     // SettingsView 側でも同じキーを独立宣言して読む(displayFilter と同じパターン)。
     @AppStorage("pauseWhileSettingsOpen") private var pauseWhileSettingsOpen: Bool = false
+    #endif
     @EnvironmentObject private var configManager: ConfigManager
 
     // P1090: LogViewerView.swift の loggingBinding と同一実装(同じ Bridge 実行時フラグを
@@ -34,6 +38,7 @@ struct GeneralSettingsView: View {
     }
 
     var body: some View {
+        #if os(macOS)
         Form {
             Section(header: Text("General")) {
                 Picker("Display Language", selection: $appLanguage) {
@@ -158,5 +163,18 @@ struct GeneralSettingsView: View {
         // P580 — macOS 標準のグループスタイル。Form 自体がスクロール可能になるため、
         // P579 で外側に付けていた `ScrollView`(文字欠落の原因)が不要になる。
         .formStyle(.grouped)
+        #else
+        // P1164: iOS は Enable Debug Log のみ移植(他項目は macOS 専用 API 依存のためスコープ外)。
+        Form {
+            Section(header: Text("General")) {
+                Toggle("Enable Debug Log", isOn: loggingBinding)
+                Text("⚠ Debug logging increases log output and can affect audio timing (e.g. internal MIDI). Leave this off unless troubleshooting.")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        #endif
     }
 }

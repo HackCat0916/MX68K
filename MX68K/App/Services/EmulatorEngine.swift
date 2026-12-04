@@ -256,6 +256,10 @@ class EmulatorEngine: ObservableObject {
     private var perfMaxFrameTime: Double = 0
     private var perfOverBudgetCount = 0
 
+    // P1165: 追い付き実行(catchup>=2)の診断ログ出力回数(D-156、先頭 P1165_PACE_LOG_MAX 回のみ)
+    private static let P1165_PACE_LOG_MAX = 1000
+    private var p1165PaceLogCount = 0
+
     var onPerfUpdate: ((EmulatorPerfStatus) -> Void)?
 
     /// P658 — ステータスバー常時表示用の速度%。onPerfUpdate(perfVisible依存)とは
@@ -559,11 +563,13 @@ class EmulatorEngine: ObservableObject {
         let naturalCap = Int((0.05 * vhz * Double(turbo)).rounded(.down)) + 1
         let maxCatchUpFrames = max(4 * turbo, naturalCap)
         var catchUpFrames = 0
+        var droppedBacklog = false   // P1165: backlog 破棄の break を実際に通ったか
         let dumpFrames = [10, 30, 60, 120, 180, 360]
         var advanced = false
         while accumulator >= step {
             if catchUpFrames >= maxCatchUpFrames {
                 accumulator = 0   // 追い付き不能なので backlog は捨てる(コマ送り暴走の防止)
+                droppedBacklog = true
                 break
             }
             catchUpFrames += 1
@@ -619,6 +625,13 @@ class EmulatorEngine: ObservableObject {
             }
         }
 
+        // P1165: 1 コールバックで 2 フレーム以上追い付き実行したときのみ記録する(D-156)。
+        if catchUpFrames >= 2 && p1165PaceLogCount < Self.P1165_PACE_LOG_MAX {
+            p1165PaceLogCount += 1
+            let msg = "[P1165-PACE] frame=\(frameCount) host_ms=\(Int(now * 1000)) catchup=\(catchUpFrames) dropped=\(droppedBacklog ? 1 : 0) overbudget=\(perfOverBudgetCount)"
+            msg.withCString { mx68k_log($0) }
+        }
+
         // このリフレッシュでゲストフレームが1つも進まなかった: 表示/ステータスには
         // 手を付けない(直前のフレームバッファがそのまま再表示される)。
         guard advanced else { return }
@@ -667,6 +680,26 @@ class EmulatorEngine: ObservableObject {
             lastStatusTime = now
             var status = MX68KStatus()
             mx68k_get_status(&status)
+
+            // P1160: FDDアクセス音の統計(生の累計値)。トグルON時のみ出力する。
+            var fsPulses: UInt32 = 0, fsExcluded: UInt32 = 0, fsPlayed: UInt32 = 0
+            var fsDropped: UInt32 = 0, fsUsMismatch: UInt32 = 0, fsEnabled: Int32 = 0
+            mx68k_fdd_sound_get_stats(&fsPulses, &fsExcluded, &fsPlayed, &fsDropped, &fsUsMismatch, &fsEnabled)
+            if fsEnabled != 0 {
+                mx68k_log("[P1160-FDDSND] pulses=\(fsPulses) excluded=\(fsExcluded) played=\(fsPlayed) dropped=\(fsDropped) us_mismatch=\(fsUsMismatch) enabled=\(fsEnabled)")
+
+                // P1161: FDDモーター音の統計(生の累計値)。gap/onlen の区切りは [0,1-5,6-30,31-90,>90] フレーム。
+                var fmWr: UInt32 = 0, fmOn: UInt32 = 0, fmOff: UInt32 = 0, fmExcluded: UInt32 = 0
+                var fmReq: Int32 = 0
+                var fmGap = [UInt32](repeating: 0, count: 5)
+                var fmOnlen = [UInt32](repeating: 0, count: 5)
+                var fmStarts: UInt32 = 0, fmResumes: UInt32 = 0, fmFadeouts: UInt32 = 0, fmStalls: UInt32 = 0
+                mx68k_fdd_motor_get_stats(&fmWr, &fmOn, &fmOff, &fmExcluded, &fmReq, &fmGap, &fmOnlen,
+                                          &fmStarts, &fmResumes, &fmFadeouts, &fmStalls)
+                let gapStr = fmGap.map { String($0) }.joined(separator: ",")
+                let onlenStr = fmOnlen.map { String($0) }.joined(separator: ",")
+                mx68k_log("[P1161-FDDMOTOR] f=\(mx68k_get_frame_num()) wr=\(fmWr) on_edges=\(fmOn) off_edges=\(fmOff) excluded=\(fmExcluded) req=\(fmReq) gap[0,1-5,6-30,31-90,>90]=\(gapStr) onlen[0,1-5,6-30,31-90,>90]=\(onlenStr) starts=\(fmStarts) resumes=\(fmResumes) fadeouts=\(fmFadeouts) stalls=\(fmStalls)")
+            }
 
             var spritePatterns: [Int: CGImage] = [:]   // P327
             if spriteMonitorVisible || spriteTableVisible {

@@ -988,6 +988,19 @@ static void p1036_copyseq_note(uint8_t cmd) {
               (unsigned)g_mx68k_frame_num, p1036_seq);
 }
 
+/* P1158: FDCコマンド開始ごとに1行出力する診断プローブ(録音とのタイミング突き合わせ用)。
+ * 読み取りのみで既存ロジックには影響しない。出力件数は P1158_FDCCMD_LOG_MAX で上限を設ける。 */
+#define P1158_FDCCMD_LOG_MAX 20000
+static int32_t s_p1158_fdccmd_count = 0;
+
+/* P1160: FDDシーク音のトリガ(実装は Bridge/status_bridge.c、Bridge 内部専用)。 */
+void mx68k_fdd_sound_note_seek(int drv, int us);
+/* P1161: FDDモーター音の要求(ゲストの $E94007 bit7 に連動、Bridge 内部専用)。 */
+void mx68k_fdd_sound_note_drvsel(int drv);
+/* P1178: Recalibrate音のトリガ(実装は Bridge/status_bridge.c、Bridge 内部専用)。 */
+void mx68k_fdd_sound_note_recal(int drv);
+static uint8_t s_p1160_seek_us = 0;   /* Seek パラメータ1バイト目の US(照合用) */
+
 /* trace_Memory_WriteB/W から無条件に呼ばれる。read-only(val は改変しない)。 */
 static void p509_fdc_write_note(uint32_t addr_raw, uint32_t val, int is_word) {
     uint32_t a;
@@ -1008,6 +1021,7 @@ static void p509_fdc_write_note(uint32_t addr_raw, uint32_t val, int is_word) {
     /* P686: $E94007(アクセスドライブセレクト)write — fdc.c:532 の複写。 */
     if (a == 0xE94007u) {
         p686_drvsel = (v & 0x80u) ? (int32_t)(v & 0x03u) : -1;
+        mx68k_fdd_sound_note_drvsel((int)p686_drvsel);
         return;
     }
     if (a != 0xE94003u) return;
@@ -1018,14 +1032,32 @@ static void p509_fdc_write_note(uint32_t addr_raw, uint32_t val, int is_word) {
             int32_t idx = (int32_t)P509_CMD_TABLE[p509_cmd_mirror] - p509_wrnum;
             if (idx >= 0 && idx < (int32_t)sizeof(p1036_prm)) p1036_prm[idx] = v;
         }
+        /* P1160: Seek の1バイト目(US/HD)を照合用に控える(帰属には使わない)。 */
+        if (p509_cmd_mirror == 0x0F && (int32_t)P509_CMD_TABLE[15] - p509_wrnum == 0) {
+            s_p1160_seek_us = (uint8_t)(v & 0x03u);
+        }
         p509_wrnum--;
         if (p509_wrnum == 0 && (p509_cmd_mirror == 5 || p509_cmd_mirror == 6)) {
             p1036_copyseq_note(p509_cmd_mirror);
+        }
+        /* P1160: Seek のパラメータ完了 = Core の FDC_ExecCmd 実行点。帰属は Core と同じ fdc.drv(drvsel)。 */
+        if (p509_wrnum == 0 && p509_cmd_mirror == 0x0F) {
+            mx68k_fdd_sound_note_seek((int)p686_drvsel, (int)s_p1160_seek_us);
+        }
+        /* P1178: Recalibrate(P509_CMD_TABLE[7]=1)のパラメータ完了 = FDC_ExecCmd 実行点。帰属は Seek と同じ drvsel。 */
+        if (p509_wrnum == 0 && p509_cmd_mirror == 7) {
+            mx68k_fdd_sound_note_recal((int)p686_drvsel);
         }
     } else {                    /* コマンド開始(fdc.c:500-506) */
         p509_cmd_mirror = v & 0x1F;
         p509_wrnum = (int32_t)P509_CMD_TABLE[p509_cmd_mirror];
         p509_cmdhist[p509_cmd_mirror]++;
+        if (s_p1158_fdccmd_count < P1158_FDCCMD_LOG_MAX) {
+            debug_log("[P1158-FDCCMD] #%d cmd=%u frame=%u\n",
+                      s_p1158_fdccmd_count, (unsigned)p509_cmd_mirror,
+                      (unsigned)g_mx68k_frame_num);
+            s_p1158_fdccmd_count++;
+        }
         if (s_p981_on) {   /* P981: 単命令ステップの武装窓をこのフレームから開き直す */
             s_p981_last_cmd_frame = (int32_t)g_mx68k_frame_num;
             s_p981_fdc_cmds++;

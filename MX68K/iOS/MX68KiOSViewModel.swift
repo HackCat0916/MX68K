@@ -260,6 +260,7 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
         requestMT32Reconfigure()
         requestSC55Reconfigure()   // P831: 内蔵 SC-55 も同じ位置で構成する
         audio.enabled = config.audio.enabled
+        setFddAccessSound(config.audio.fddAccessSound)   // P1160
         audio.volume = Float(config.audio.volume)
         // チップ別音量は macOS 側では EmulatorViewModel 専用の 1 行ラッパー
         // (setAdpcmVolume / setOpmVolume)経由だが、iOS からは流用できないため
@@ -407,6 +408,7 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
     // setAdpcmVolume/setOpmVolume は Bridge 経由で Core の音量ステートを直接
     // 書き換える別レイヤー(P512 の macOS 側コメントと同じ区別)。
     func setSoundEnabled(_ on: Bool) { audio.enabled = on }
+    func setFddAccessSound(_ on: Bool) { mx68k_fdd_sound_set_enabled(on ? 1 : 0) }   // P1160
     func setVolume(_ v: Double)      { audio.volume = Float(max(0.0, min(1.0, v))) }
     func setAdpcmVolume(_ v: Int) { mx68k_set_adpcm_volume(Int32(max(0, min(16, v)))) }
     func setOpmVolume(_ v: Int)   { mx68k_set_opm_volume(Int32(max(0, min(16, v)))) }

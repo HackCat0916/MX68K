@@ -363,6 +363,7 @@ class EmulatorViewModel: ObservableObject {
         requestMT32Reconfigure()   // P825: 起動時。pushConfig で控えた保存済み設定を使う。
         requestSC55Reconfigure()   // P826: 同上。
         audio.enabled = config.audio.enabled
+        setFddAccessSound(config.audio.fddAccessSound)   // P1160
         audio.volume = Float(config.audio.volume)
         // P512: config に永続化されたチップ別音量を Core へ反映する。ここは Core 初期化
         // (mx68k_init)より後なので、Bridge 側の固定初期化(ADPCM_SetVolume(15) 等)を
@@ -943,6 +944,7 @@ class EmulatorViewModel: ObservableObject {
     }
 
     func setSoundEnabled(_ on: Bool) { audio.enabled = on }
+    func setFddAccessSound(_ on: Bool) { mx68k_fdd_sound_set_enabled(on ? 1 : 0) }   // P1160
     func setVolume(_ v: Double)      { audio.volume = Float(max(0.0, min(1.0, v))) }
     // P512: チップ別音量。上の setVolume(_:) が Swift 側 AudioEngine のポストミックス
     // ゲインを操作するだけなのに対し、こちらは Bridge 経由で Core の音量ステート

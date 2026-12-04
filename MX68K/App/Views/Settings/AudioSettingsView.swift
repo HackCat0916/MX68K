@@ -51,6 +51,18 @@ struct AudioSettingsView: View {
                             .monospacedDigit()
                     }
                 }
+                // P1160: FDDアクセス音。Sound Enabled と同じライブプレビュー、保存は Apply。
+                Toggle("FDD Access Sound", isOn: $settingsViewModel.fddAccessSound)
+                    .onChange(of: settingsViewModel.fddAccessSound) { newValue in
+                        #if os(macOS)
+                        emulatorViewModel.setFddAccessSound(newValue)
+                        #else
+                        iosViewModel.setFddAccessSound(newValue)
+                        #endif
+                    }
+                Text("Plays floppy drive motor and seek sounds.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 // P512: チップ別音量(Core の ADPCM_SetVolume / OPM_SetVolume と同じ
                 // 0-16 スケール)。上のマスター Volume が AudioEngine のポストミックス
                 // ゲインなのに対し、こちらは Core の音量ステートを直接書き換える。

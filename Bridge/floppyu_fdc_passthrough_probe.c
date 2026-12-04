@@ -62,6 +62,7 @@
 #include "../Core/px68k/x68k/m68000.h"   /* M68K_PC/M68K_SR 列挙値(読取りのみ、Bridge:m68000_bridge.c:7 と同じ手法) */
 #include "EmulatorBridge.h"   /* P1140: mx68k_read_memory_bytes(診断ダンプ専用) */
 #include "mx_cpu_iface.h"     /* P1140: mx_cpu_get_pc/ssp/dreg/areg(診断ダンプ専用) */
+#include "fd_seek_timing.h"   /* P1169: Core 向け書込みは全て mx68k_fdseek_core_write() を通す */
 
 extern void debug_log(const char* fmt, ...);   /* Bridge/EmulatorBridge.c で定義 */
 extern uint32_t m68000_get_reg(int32_t regnum); /* Bridge:m68000_bridge.c で定義、ヘッダ未宣言 */
@@ -203,6 +204,29 @@ static uint8_t p955_ctrl_mx_to_dev(uint8_t data) {
  * deferred = 新規コマンド処理中のため取り下げ(または発行を見送り)、コマンド完了時に再発行待ち */
 static int      s_rl_c_irq_live = 0;
 static int      s_rl_c_irq_deferred = 0;
+
+/* P1170 (D-155-b): 内蔵FDCが忙しい間('RD/WR/RID/Seek の保留中' または owner=CORE で CB=1)は
+ * 'C'由来の割込みを出さない(Fable5 M-1: 割込みハンドラの $E94003 書込みが E-Phase データに混入するため)。
+ * core_defer_f = 内蔵が忙しいことで初めて保留した時点(-1=未設定)。
+ * ★s_rl_c_irq_deferred を 0 にする全ての箇所で -1 に戻すこと(古い起点が残ると保留が即座に打ち切られる) */
+#define P1170_FDROT_TAG            "[P1170-FDROT]"
+#define P1170_C_DEFER_MAX_FRAMES   120
+#define P1170_C_DEFER_HARD_FRAMES  600
+#define P1170_RAISE_LOG_MAX        20u
+static int      s_p1170_core_defer_f = -1;
+static uint32_t s_p1170_c_defer_core, s_p1170_c_flush_held, s_p1170_c_defer_timeout;
+static uint32_t s_p1170_c_over_limit, s_p1170_c_hard_timeout;
+static uint32_t s_p1170_raise_in_core_danger, s_p1170_raise_while_core_cb;
+static uint32_t s_p1170_danger_lines, s_p1170_cb_lines;
+static uint32_t s_p1170_withdrawn_after_core_idle;
+static int      s_p1170_last_raise_core_idle = 0;
+static const char* s_p1170_raise_site = "other";
+
+static int p1170_core_busy(void)
+{
+    if (mx68k_fdseek_holding()) return 1;
+    return s_p955_enabled && s_p955_owner == P955_OWNER_CORE && mx68k_fdseek_core_busy_for_relay();
+}
 
 /* ---- スタブ(Not Ready固定、装置ユニット空間) ---- */
 static void p955_stub_raise_int(void) {
@@ -1745,6 +1769,7 @@ static const char* rl_wr_max_str(char* buf, size_t sz)
 #define P1028_NEXT_CMD_NONE   0xFFFFu
 static uint32_t s_p1028_withdrawn, s_p1028_deferred_at_c, s_p1028_merged, s_p1028_lines;
 static uint32_t s_p1028_reraise_result, s_p1028_reraise_seek, s_p1028_reraise_nonrelay, s_p1028_reraise_tick;
+static uint32_t s_p1028_reraise_core_idle;   /* P1170 C5': 内蔵が暇になった直後の発行 */
 static int      s_p1028_defer_f = -1;
 static int      s_p1028_vec_dumped = 0;
 typedef struct {
@@ -1931,6 +1956,7 @@ static int      s_rl_fi_inflight = 0;            /* 発行済み・ゲスト未�
 static uint32_t s_rl_fi_pend_set, s_rl_fi_coalesced, s_rl_fi_raised, s_rl_fi_masked;
 static uint32_t s_rl_fi_deferred_irq1, s_rl_fi_deferred_cdef, s_rl_fi_deferred_wr;
 static uint32_t s_rl_fi_streak, s_rl_fi_streak_max;
+static uint32_t s_rl_fi_deferred_core;   /* P1170 C9: 内蔵FDCの保留中・E-Phase 中による持ち越し */
 static uint32_t s_rl_fi_requeued, s_rl_fi_requeued_ext, s_rl_fi_acked, s_rl_fi_ack_after_reset;
 static uint32_t s_rl_fi_reset_drop_pend, s_rl_fi_reset_drop_inflight;
 static uint32_t s_rl_fi_lines;
@@ -2423,9 +2449,28 @@ static int32_t rl_fdd_int_cb(uint8_t irq)
 
 static void rl_raise_int(void)
 {
+    /* P1170 C10: 内蔵FDCが危険な状態(保留中・E-Phase 中)での発行を数える(期待値0、補題Lの実行時確認) */
+    {
+        int danger = mx68k_fdseek_holding() || (s_p955_owner == P955_OWNER_CORE && FDC_IsDataReady());
+        int cb = !danger && p1170_core_busy();
+        if (danger) s_p1170_raise_in_core_danger++;
+        else if (cb) s_p1170_raise_while_core_cb++;
+        if ((danger && s_p1170_danger_lines < P1170_RAISE_LOG_MAX) || (cb && s_p1170_cb_lines < P1170_RAISE_LOG_MAX)) {
+            if (danger) s_p1170_danger_lines++; else s_p1170_cb_lines++;
+            debug_log(P1170_FDROT_TAG " raise_%s f=%d site=%s holding=%d owner=%d data_ready=%d state=%s PC=0x%06x SR=0x%04x"
+                      " danger_n=%u cb_n=%u\n",
+                      danger ? "in_core_danger" : "while_core_cb", g_mx68k_frame_num, s_p1170_raise_site,
+                      mx68k_fdseek_holding(), s_p955_owner, (int)FDC_IsDataReady(), RL_STATE_NAME[s_rl_state],
+                      (unsigned)(mx_cpu_get_pc() & 0xFFFFFFu), (unsigned)(mx_cpu_get_sr() & 0xFFFFu),
+                      (unsigned)s_p1170_raise_in_core_danger, (unsigned)s_p1170_raise_while_core_cb);
+        }
+        s_p1170_raise_site = "other";
+        s_p1170_last_raise_core_idle = 0;
+    }
     /* P1028: 保留中の'C'由来割込みは、この発行1回にまとめる(割込み線は1本なので二重発行しない) */
     if (s_rl_c_irq_deferred) {
         s_rl_c_irq_deferred = 0;
+        s_p1170_core_defer_f = -1;   /* P1170: 保留フラグと同時に起点も戻す */
         s_p1028_merged++;
     }
     s_rl_c_irq_live = 0;
@@ -2448,12 +2493,38 @@ static void rl_raise_int(void)
 static void rl_c_irq_flush(const char* why)
 {
     if (!s_rl_c_irq_deferred) return;
+    /* P1170 C4: 内蔵FDCが忙しい間は保留を保つ(全ての呼出し元に効く)。120フレームまでは常に保留、
+     * それを過ぎても保留中・E-Phase 中(danger)なら出さず、600フレームを最後の安全網とする */
+    if (p1170_core_busy()) {
+        if (s_p1170_core_defer_f < 0 || g_mx68k_frame_num < s_p1170_core_defer_f)
+            s_p1170_core_defer_f = g_mx68k_frame_num;   /* 起点=内蔵が忙しいことで初めて保留した時点(巻き戻りも補正) */
+        int age = g_mx68k_frame_num - s_p1170_core_defer_f;
+        int danger = mx68k_fdseek_holding() || FDC_IsDataReady();
+        if (age < P1170_C_DEFER_MAX_FRAMES) { s_p1170_c_flush_held++; return; }
+        if (danger) {
+            if (age < P1170_C_DEFER_HARD_FRAMES) { s_p1170_c_over_limit++; return; }
+            s_p1170_c_hard_timeout++;   /* 最後の安全網。期待値0 */
+        } else {
+            s_p1170_c_defer_timeout++;  /* CB=1 だが危険でない(リザルト未読など) */
+        }
+        if (s_p1028_lines < FU_LOG_LIMIT) {
+            s_p1028_lines++;
+            debug_log(P1170_FDROT_TAG " c_flush_limit f=%d why=%s age=%d danger=%d hard_timeout=%u defer_timeout=%u\n",
+                      g_mx68k_frame_num, why, age, danger, (unsigned)s_p1170_c_hard_timeout,
+                      (unsigned)s_p1170_c_defer_timeout);
+        }
+    }
+    s_p1170_core_defer_f = -1;
     s_rl_c_irq_deferred = 0;
+    int core_idle = 0;
     if      (strcmp(why, "result_read") == 0) s_p1028_reraise_result++;
     else if (strcmp(why, "seek") == 0)        s_p1028_reraise_seek++;
     else if (strcmp(why, "tick") == 0)        s_p1028_reraise_tick++;
+    else if (strcmp(why, "core_idle") == 0) { s_p1028_reraise_core_idle++; core_idle = 1; }
     else                                      s_p1028_reraise_nonrelay++;
+    s_p1170_raise_site = why;   /* rl_raise_int の監視ログ用(rl_raise_int 内で "other" に戻る) */
     rl_raise_int();
+    s_p1170_last_raise_core_idle = core_idle;
     s_rl_c_irq_live = (IRQH_IRQ[1] && IRQH_CallBack[1] == (void*)FDC_Int) ? 1 : 0;
     if (s_p1028_lines < FU_LOG_LIMIT) {
         s_p1028_lines++;
@@ -2461,6 +2532,16 @@ static void rl_c_irq_flush(const char* why)
                   g_mx68k_frame_num, why, s_p1028_defer_f, g_mx68k_frame_num - s_p1028_defer_f,
                   (int)IRQH_IRQ[1], (unsigned)m68000_get_reg(M68K_PC), (unsigned)m68000_get_reg(M68K_SR));
     }
+}
+
+/* P1170 C5': owner=CORE のレジスタをゲストが読んだ直後、内蔵FDCが暇になっていれば保留中の'C'を出す
+ * (連続 READ の合間の CB=0 の短い瞬間を tick だけでは拾えないため、Fable5 N-1)。
+ * 中継側の条件は tick の安全網と同じ(owner=CORE では補題Lにより常に成立するが、同じ形にそろえる) */
+static void p1170_core_idle_flush(void)
+{
+    if (s_rl_c_irq_deferred && !p1170_core_busy()
+        && s_rl_state == RL_IDLE && s_rl_wrnum == 0u && !s_p955_pending)
+        rl_c_irq_flush("core_idle");
 }
 
 /* P1052: 'D'由来のFDD割込みの発行(rl_tick の安全点から毎フレーム呼ぶ)。発行式は Core:fdd.c:117/:205 と同じ */
@@ -2478,6 +2559,8 @@ static void rl_fdd_int_service(void)
     int defer = 1;
     if (IRQH_IRQ[1])                                 s_rl_fi_deferred_irq1++;
     else if (s_rl_c_irq_deferred)                    s_rl_fi_deferred_cdef++;
+    else if (mx68k_fdseek_holding() || (s_p955_owner == P955_OWNER_CORE && FDC_IsDataReady()))
+                                                     s_rl_fi_deferred_core++;   /* P1170 C9 */
     else if (s_rl_sync_active || rl_in_write_wait()) s_rl_fi_deferred_wr++;
     else                                             defer = 0;
     if (defer) {
@@ -7213,7 +7296,7 @@ static void rl_route_sense_int(uint32_t adr, uint8_t data)
         s_rl_sense_core_fifo++;
         debug_log(P1009_TAG " sense f=%d gen=%u route=core_fifo\n",
                   g_mx68k_frame_num, (unsigned)mx68k_floppyu_usb_generation());
-        FDC_Write(adr, data);
+        mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY);
         rl_c_irq_flush("nonrelay");
         return;
     }
@@ -7320,20 +7403,28 @@ static void rl_on_c(void)
     s_rl_synth_after_read = 0;
     /* P1028: 未読リザルトがある/コマンド受付途中なら、割込みハンドラにリザルトを横取りされないよう
      * 発行を見送り、そのコマンドの完了時(rl_c_irq_flush)に発行する */
-    if (st == RL_RESULT || st == RL_WR_COLLECT || (s_p955_owner == P1009_OWNER_RELAY && s_rl_wrnum > 0u) || s_p955_pending) {
+    /* P1170 C3: 内蔵FDCが忙しい間(保留中・owner=CORE で CB=1)も保留する(Fable5 M-1) */
+    int p1170_cb = p1170_core_busy();
+    if (st == RL_RESULT || st == RL_WR_COLLECT || (s_p955_owner == P1009_OWNER_RELAY && s_rl_wrnum > 0u) || s_p955_pending
+        || p1170_cb) {
         if (!s_rl_c_irq_deferred) s_p1028_defer_f = g_mx68k_frame_num;
         s_rl_c_irq_deferred = 1;
+        if (p1170_cb) {
+            s_p1170_c_defer_core++;
+            if (s_p1170_core_defer_f < 0) s_p1170_core_defer_f = g_mx68k_frame_num;
+        }
         s_p1028_deferred_at_c++;
         e->deferred = 1;
         e->irq_after = IRQH_IRQ[1];
         if (s_p1028_lines < FU_LOG_LIMIT) {
             s_p1028_lines++;
-            debug_log(P1028_DEFER_TAG " defer_at_c f=%d seq=%u state=%s wrnum=%u pending=%d PC=0x%06x SR=0x%04x\n",
+            debug_log(P1028_DEFER_TAG " defer_at_c f=%d seq=%u state=%s wrnum=%u pending=%d core_busy=%d PC=0x%06x SR=0x%04x\n",
                       g_mx68k_frame_num, (unsigned)seq, RL_STATE_NAME[st], (unsigned)s_rl_wrnum, s_p955_pending,
-                      (unsigned)e->pc, (unsigned)e->sr);
+                      p1170_cb, (unsigned)e->pc, (unsigned)e->sr);
         }
         return;
     }
+    s_p1170_raise_site = "on_c";
     rl_raise_int();   /* XM6t と同じく全てゲストFDC割込みへ。FIFOには積まない */
     s_rl_c_irq_live = (IRQH_IRQ[1] && IRQH_CallBack[1] == (void*)FDC_Int) ? 1 : 0;
     e->irq_after = IRQH_IRQ[1];
@@ -7795,6 +7886,8 @@ static void rl_on_new_command(uint8_t data)
         s_rl_c_irq_deferred = 1;
         s_rl_c_irq_live = 0;
         s_p1028_withdrawn++;
+        if (s_p1170_last_raise_core_idle) s_p1170_withdrawn_after_core_idle++;   /* P1170: C5' 発行の取り下げ */
+        s_p1170_last_raise_core_idle = 0;
         withdrawn = 1;
         if (s_p1028_lines < FU_LOG_LIMIT) {
             s_p1028_lines++;
@@ -8371,6 +8464,14 @@ static void rl_log_sum(void)
               (unsigned)s_p1028_withdrawn, (unsigned)s_p1028_deferred_at_c, (unsigned)s_p1028_merged,
               (unsigned)s_p1028_reraise_result, (unsigned)s_p1028_reraise_seek, (unsigned)s_p1028_reraise_nonrelay,
               (unsigned)s_p1028_reraise_tick, s_rl_c_irq_deferred, s_rl_c_irq_live, (int)IRQH_IRQ[1]);
+    debug_log(P1170_FDROT_TAG " relay_sum f=%u c_defer_core=%u c_flush_held=%u c_defer_timeout=%u c_over_limit=%u"
+              " c_hard_timeout=%u reraise_core_idle=%u fi_deferred_core=%u raise_in_core_danger=%u raise_while_core_cb=%u"
+              " withdrawn_after_core_idle=%u fi_streak_max=%u core_defer_f=%d\n",
+              (unsigned)g_mx68k_frame_num, (unsigned)s_p1170_c_defer_core, (unsigned)s_p1170_c_flush_held,
+              (unsigned)s_p1170_c_defer_timeout, (unsigned)s_p1170_c_over_limit, (unsigned)s_p1170_c_hard_timeout,
+              (unsigned)s_p1028_reraise_core_idle, (unsigned)s_rl_fi_deferred_core,
+              (unsigned)s_p1170_raise_in_core_danger, (unsigned)s_p1170_raise_while_core_cb,
+              (unsigned)s_p1170_withdrawn_after_core_idle, (unsigned)s_rl_fi_streak_max, s_p1170_core_defer_f);
     /* P1028: 前回ダンプ以降の'C'を出す。最新の1件が直後コマンド未着なら次回へ持ち越す */
     uint32_t last = s_rl_c_seq;
     if (last > s_p1028_ring_dumped_seq) {
@@ -8738,6 +8839,8 @@ static void rl_install_reset(void)
     s_rl_verify_pending = 0;
     s_rl_c_irq_live = 0;           /* P1028: リセットで保留中の割込みは無効になる */
     s_rl_c_irq_deferred = 0;
+    s_p1170_core_defer_f = -1;     /* P1170: 保留フラグと同時に起点も戻す */
+    s_p1170_last_raise_core_idle = 0;
     /* P1052(Fable5 C-4): FDD割込みの発行待ち・未受理もリセットで無効にする(USB再接続 rl_reset_link_state では消さない、R11) */
     s_rl_fi_reset_drop_pend     += (uint32_t)s_rl_fdd_int_pending;
     s_rl_fi_reset_drop_inflight += (uint32_t)s_rl_fi_inflight;
@@ -8774,9 +8877,12 @@ static void rl_install_reset(void)
  *  $E94007 write                 : 割当てドライブ選択またはモータOFFで、前回送信値と異なるとき装置へ送信 */
 
 static int p955_core_takes_continuation(void) {
+    /* P1169: Seek/Recal の最終バイトを保留中は、Core はパラメータ待ちに見えるがゲストは送信済み。
+     * pt_write 先頭で必ず渡すので到達しない想定(防御用、到達したら計数)。 */
+    if (mx68k_fdseek_holding()) { mx68k_fdseek_note_desync_relay(); return 0; }
     /* Core:fdc.c:509/516 の「続きとして消費」(bufnum!=0 または wrnum!=0)を公開APIだけで判定 */
     if (FDC_IsDataReady()) return 1;
-    return (FDC_Read(0xE94001u) & 0x50u) == 0x10u;   /* MSR読出しは副作用なし(Core:fdc.c:459-464) */
+    return (FDC_Read(0xE94001u) & 0x50u) == 0x10u;   /* MSR読出しは副作用なし(Core:fdc.c:474-477) */
 }
 
 /* P1087(D): 書込み系の異常で bringup を無効化した直後、次 tick を待たずに来たゲストコマンドがスタブ NR
@@ -8839,8 +8945,8 @@ static void p955_resolve_pending(uint32_t adr, uint8_t data) {
         p955_stub_param(dev);
     } else {
         s_p955_owner = P955_OWNER_CORE; s_p955_core_cmd++;
-        FDC_Write(s_p955_pending_adr, s_p955_pending_byte);   /* Coreは同期処理なのでリプレイで等価 */
-        FDC_Write(adr, data);
+        mx68k_fdseek_core_write(s_p955_pending_adr, s_p955_pending_byte, FDSEEK_ENTRY_RELAY);   /* Coreは同期処理なのでリプレイで等価 */
+        mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY);
     }
     if (cmd == 7u || cmd == 15u) p955_int_fifo_push(s_p955_owner);   /* 溢れたら最古を捨て fifo_overflow++ */
     /* P1028: 中継以外(スタブ/Core)へ振り分けたコマンドは中継側の完了点を通らないため、ここで再発行する */
@@ -8854,7 +8960,7 @@ static void p955_write_data(uint32_t adr, uint8_t data) {
     if (s_p955_owner == P955_OWNER_STUB && s_p955_stub_wrnum > 0) { p955_stub_param(data); return; }
     if (s_p955_owner == P955_OWNER_CORE && p955_core_takes_continuation()) {
         rl_spec_capture(data);   /* P1009: SPECIFY の続き2バイトを捕まえて装置へもミラー */
-        FDC_Write(adr, data);
+        mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY);
         return;
     }
     if (s_p955_owner == P1009_OWNER_RELAY && s_rl_state == RL_WR_COLLECT) { rl_collect_byte(data); return; }   /* P1031 */
@@ -8881,7 +8987,7 @@ static void p955_write_data(uint32_t adr, uint8_t data) {
         int side = p955_int_fifo_pop();
         s_p955_owner = side;
         if (side == P955_OWNER_STUB) { s_p955_sense_int_stub++; s_rl_stub_hist[8]++; p955_stub_start(data); }
-        else                         { s_p955_sense_int_core++; FDC_Write(adr, data); }
+        else                         { s_p955_sense_int_core++; mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY); }
         rl_c_irq_flush("nonrelay");
         return;
     }
@@ -8890,7 +8996,7 @@ static void p955_write_data(uint32_t adr, uint8_t data) {
         /* Specify・未定義コマンドはCoreのみ。P1009: Specify は続き2バイトを装置へもミラーする(rl_spec_capture) */
         s_p955_owner = P955_OWNER_CORE; s_p955_core_noparam++;
         if (cmd == 3u) { s_rl_spec_capturing = 1; s_rl_spec_n = 0; }
-        FDC_Write(adr, data);
+        mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY);
         rl_c_irq_flush("nonrelay");
         return;
     }
@@ -9126,7 +9232,7 @@ static void p955_route_write(uint32_t adr, uint8_t data) {
                 }
             }
         }
-        FDC_Write(adr, core);
+        mx68k_fdseek_core_write(adr, core, FDSEEK_ENTRY_RELAY);
         rl_e5_write();   /* P1009: 中継可能時のみ装置へ */
         break;
     }
@@ -9139,12 +9245,12 @@ static void p955_route_write(uint32_t adr, uint8_t data) {
             s_p955_dev_drvsel = data & 0x7Fu;   /* 装置側では非選択 */
         /* Core:fdc.c:552 の FDD_SetAccess(ランプ)と fdc.drv を保つため常に素通しする。
          * 割当てドライブ宛てコマンドはCoreへ行かないので、fdc.drv が割当て番号を指しても実害は無い。 */
-        FDC_Write(adr, data);
+        mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY);
         rl_e7_write(data);   /* P1009: 中継可能時のみ装置へ */
         break;
     }
     default:
-        FDC_Write(adr, data);
+        mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY);
         break;
     }
 }
@@ -9179,7 +9285,12 @@ static uint8_t p955_route_read(uint32_t adr) {
                 for (int u = 0; u < 4; u++) if ((s_rl_dnb_mx >> u) & 1u) s_rl_dnb_busy_core[u]++;
             }
         }
-        return (uint8_t)(FDC_Read(adr) | s_rl_dnb_mx);
+        if (mx68k_fdseek_holding()) mx68k_fdseek_note_msr_read();   /* P1169: 計数のみ */
+        {
+            uint8_t v = FDC_Read(adr);
+            p1170_core_idle_flush();
+            return (uint8_t)(v | s_rl_dnb_mx);
+        }
     case 0x03u:
         if (s_p955_pending) return 0xffu;
         if (s_p955_owner == P955_OWNER_STUB) return p955_stub_read_data();
@@ -9188,7 +9299,11 @@ static uint8_t p955_route_read(uint32_t adr) {
             if (s_rl_state == RL_RD_WAIT) rl_rd_pace_and_reveal(0);   /* P1139 G-10 */
             return rl_read_data();
         }
-        return FDC_Read(adr);
+        {
+            uint8_t v = FDC_Read(adr);
+            p1170_core_idle_flush();
+            return v;
+        }
     case 0x05u: {
         /* スタブ寄与(Not Ready固定)は常に0。中継可能時は装置寄与 */
         uint8_t core_part = 0x00u;
@@ -9330,6 +9445,15 @@ static uint8_t mx68k_floppyu_fdc_pt_read(uint32_t adr)
 
 static void mx68k_floppyu_fdc_pt_write(uint32_t adr, uint8_t data)
 {
+    /* P1169 (B2'): 内蔵ドライブの Seek/Recal 最終バイトを保留中なら、どのレジスタへの書込みでも
+     * 振り分けの前に Core へ渡す。これで「保留中 ⇒ 中継コマンドは進行していない」が成り立つ。 */
+    if (mx68k_fdseek_holding()) {
+        static const char *const reason_by_reg[8] = { "other", "relay_w1", "other", "relay_w3",
+                                                      "other", "relay_w5", "other", "relay_w7" };
+        /* P1170: READ/RID 保留中の $E94003 は捨てる(振り分け・P949/P954 の計数・Core のどれにも届けない) */
+        if (mx68k_fdseek_absorb_w3(adr, data, FDSEEK_ENTRY_RELAY)) return;
+        mx68k_fdseek_flush(reason_by_reg[adr & 7u]);
+    }
     s_p949_write_count++;
     if ((adr & 7u) == 0x07u) {
         /* Core:fdc.c:551-552 の複写 */
@@ -9365,7 +9489,7 @@ static void mx68k_floppyu_fdc_pt_write(uint32_t adr, uint8_t data)
         }
     }
     if (s_p955_enabled) p955_route_write(adr, data);
-    else                FDC_Write(adr, data);
+    else                mx68k_fdseek_core_write(adr, data, FDSEEK_ENTRY_RELAY_RAW);
 }
 
 static int32_t mx68k_floppyu_fdc_pt_ready(void)
@@ -9426,6 +9550,12 @@ static void rl_cfg_log(const char* site, int cfg_enabled, int32_t assigned_base)
               s_p955_enabled ? RL_MSRC_NAME[s_rl_mode_src] : "router_off", s_p955_enabled ? s_rl_cfg_ignored : 0,
               s_rl_wr_latched_off, s_rl_write_fast_cfg, s_p955_enabled ? s_nm_fast : 0,   /* P1089 */
               s_p955_enabled ? s_nm_fast_src : NMFAST_SRC_OFF);
+}
+
+/* P1169: 読取り専用。振り分け器無効なら -1、有効なら直近の owner(0=CORE)。release 行の記録専用 */
+int mx68k_floppyu_fdcpt_owner_for_probe(void)
+{
+    return s_p955_enabled ? s_p955_owner : -1;
 }
 
 void mx68k_floppyu_fdcpt_install(const char *site, int enabled, int32_t assigned_base, int ext_fdd_wired)

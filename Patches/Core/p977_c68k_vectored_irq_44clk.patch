@@ -11,7 +11,7 @@
 #   $ sed -n 1346p "/Volumes/WD 8TB HDD/Develop/xm6/cpu/Star.c"
 #   	int cycles = (cputype == 68010) ? 46 : 44;
 #     (XM6:cpu/Star.c:1346 gen_flush_interrupts、全割込み共通。sha256 Star.c 15244cc14ae2684c342898e5d94a3b63f0b858679617455eab676fa2bcae6634)
-#   $ sed -n 13497p /Users/toshinari/Desktop/XEiJ_0261008/xeij/MC68000.java
+#   $ sed -n 13497p $HOME/Desktop/XEiJ_0261008/xeij/MC68000.java
 #       XEiJ.mpuClockTime += XEiJ.mpuModifiedUnit * 44;
 #     (XEiJ:MC68000.java:13497 irpInterrupt、ベクタ番号に依らない。sha256 MC68000.java 40b55529a04d086cfc465c901c87e870d312573c903fff12df445ccb8a3d4a17)
 #   (外付けボリュームの git が出す `non-monotonic index ... ._pack-*.idx` 警告は HEAD 表示に影響しないため除いた)

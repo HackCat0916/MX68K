@@ -65,6 +65,9 @@
 #include "mt32_bridge.h"                   /* P825: mt32_bridge_send_bytes() */
 #include "sc55_bridge.h"                   /* P826: sc55_bridge_send_bytes() */
 
+extern int g_mx68k_frame_num;                /* P1165: 現在のゲストフレーム番号、EmulatorBridge.c で定義 */
+extern uint64_t g_mx68k_guest_ns;            /* P1165: 実行済みゲスト時間[ns]、EmulatorBridge.c で定義 */
+
 /* ---- CoreMIDI 側の状態(移設元 midi_darwin.c:20-34 と同じ役割) ----
  * 移設元では非 static のグローバルだったが、外部から参照する利用者は
  * P490 の `packetList` 付け替えのみで、それは本サイクルで削除したため
@@ -225,6 +228,10 @@ static _Atomic(int) g_midi_output_destination = 0;
 #define MIDI_P832_LOG_MAX 2000
 static _Atomic(uint32_t) g_p832_midi_tx_log_count = 0;
 
+/* P1165: ノートオン送出時刻の診断ログ(D-156、先頭 MIDI_P1165_LOG_MAX 回のみ出力)。 */
+#define MIDI_P1165_LOG_MAX 2000
+static _Atomic(uint32_t) g_p1165_miditx_log_count = 0;
+
 void mx68k_set_midi_output_destination(int destination)
 {
 	if (destination < 0 || destination > 2) {
@@ -290,6 +297,22 @@ p633_midi_send_bytes(const uint8_t *data, uint32_t len)
 			          len,
 			          (unsigned long long)atomic_load_explicit(&g_midi_tx_messages, memory_order_relaxed),
 			          (unsigned long long)atomic_load_explicit(&g_midi_tx_bytes, memory_order_relaxed),
+			          n + 1);
+		}
+	}
+
+	/* P1165: ノートオンのみ、フレーム番号・ホスト時刻・ゲスト時刻と対で記録する(D-156)。 */
+	if (len >= 3 && (data[0] & 0xF0) == 0x90 && data[2] > 0) {
+		uint32_t n = atomic_fetch_add_explicit(&g_p1165_miditx_log_count, 1,
+		                                       memory_order_relaxed);
+		if (n < MIDI_P1165_LOG_MAX) {
+			debug_log("[P1165-MIDITS] f=%d host_ms=%u guest_us=%llu note=%u vel=%u tx_messages=%llu (count=%u)\n",
+			          g_mx68k_frame_num,
+			          (unsigned)Get_msecCount(),
+			          (unsigned long long)(g_mx68k_guest_ns / 1000u),
+			          (unsigned)data[1],
+			          (unsigned)data[2],
+			          (unsigned long long)atomic_load_explicit(&g_midi_tx_messages, memory_order_relaxed),
 			          n + 1);
 		}
 	}

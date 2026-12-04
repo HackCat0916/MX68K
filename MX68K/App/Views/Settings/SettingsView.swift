@@ -42,8 +42,8 @@ struct SettingsView: View {
         #if os(macOS)
         _selectedTab = State(initialValue: showCloseButton ? -1 : 0)
         #else
-        // P706 §C-2 / S-9: タグ -1(一般)は iOS で移植対象外なので、提示経路に
-        // よらず常に BIOS(0)から開く。
+        // P706 §C-2 / S-9: 提示経路によらず常に BIOS(0)から開く。
+        // P1164: タグ -1(一般)は Enable Debug Log のみ部分移植したが、既定タブは BIOS のまま。
         _selectedTab = State(initialValue: 0)
         #endif
     }
@@ -107,6 +107,8 @@ struct SettingsView: View {
                 // 個別に囲えないため、switch ごと分岐する。
                 // P712: SASI / SCSI を追加(View 自体が内部で `#if os(iOS)` 分岐する)。
                 switch selectedTab {
+                case -1:
+                    GeneralSettingsView()   // P1164
                 case 0:
                     BIOSSettingsView()
                 case 1:
@@ -194,6 +196,8 @@ private struct SettingsTabBar: View {
             // タブを見せるより、動く数枚だけを出す方が完成品である。
             // P712: SASI / SCSI を移植したので追加(タグ番号は macOS と共通)。
             // P761: Audio を追加(Mercury / MIDI は View 内で `#if os(macOS)` 除外)。
+            // P1164: General を追加(Enable Debug Log のみ)。
+            Text("General").tag(-1)
             Text("BIOS").tag(0)
             Text("Hardware").tag(1)
             Text("Audio").tag(2)

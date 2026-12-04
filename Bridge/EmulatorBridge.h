@@ -326,6 +326,19 @@ bool mx68k_fdd_is_inserted(int drive);
  * ステータスバーの「アクセス中」(赤)インジケータを駆動し、エミュレート画面が
  * 真っ暗な間でもディスクの動作が見えるようにする。 */
 int  mx68k_fdd_accessing(int drive);
+/* P1160: FDDアクセス音(シーク音)の有効/無効(任意スレッド)。 */
+void mx68k_fdd_sound_set_enabled(int on);
+/* P1160: シーク音をステレオInt16バッファへ飽和加算する(CoreAudio I/Oスレッド専用、ロック・確保なし)。 */
+void mx68k_fdd_sound_render_mix(int16_t* stereo_buf, int32_t frames, int32_t out_rate);
+/* P1160: 統計の生累計値と有効状態を返す(任意スレッド)。 */
+void mx68k_fdd_sound_get_stats(uint32_t* pulses, uint32_t* excluded, uint32_t* played,
+                               uint32_t* dropped, uint32_t* us_mismatch, int32_t* enabled);
+/* P1161: FDDモーター音の統計の生累計値(任意スレッド)。gap5/onlen5 は要素数5の配列
+ * (区切り [0, 1-5, 6-30, 31-90, >90] フレーム)。 */
+void mx68k_fdd_motor_get_stats(uint32_t* wr, uint32_t* on_edges, uint32_t* off_edges,
+                               uint32_t* excluded, int32_t* req, uint32_t* gap5, uint32_t* onlen5,
+                               uint32_t* starts, uint32_t* resumes, uint32_t* fadeouts,
+                               uint32_t* stalls);
 /* P443 (D-7): 現在ドライブにメディアが入っていれば 1。Core の
  * StatBar_ParamFDD() 通知から追跡するため、ゲスト起点のイジェクト(Core fdd.c
  * FDD_EjectFD)も反映される。FDD_IsReady() と異なり挿入直後の SetDelay 猶予

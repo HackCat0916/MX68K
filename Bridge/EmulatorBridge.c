@@ -24,9 +24,13 @@
 #include "mx_cpu_iface.h"         /* P860: CPUコア抽象層(ステート/モニタのレジスタアクセス) */
 #include "mx_cpu_musashi.h"       /* P887: ハイメモリ(mx_cpu_musashi_set_highmem 等) */
 #include "fd_latency_experiment.h" /* P940: FDC/DMA 人為的遅延実験(既定 OFF、macOS 限定) */
+#include "fd_seek_timing.h"        /* P1169: FDC Seek/Recalibrate 完了のゲスト時間待ち */
 #include "floppyu_usb_transport.h" /* P945: ふろっぴU君 USB通信基盤(既定 OFF、macOS 限定) */
 #include "floppyu_fdc_passthrough_probe.h" /* P949: FDC テーブル差替え素通しプローブ(既定 OFF) */
 #include "floppyu_vslice.h"                 /* P1004: ふろっぴU君 最小垂直スライス(既定 OFF、診断専用) */
+/* P1161: FDDモーター音(実装は Bridge/status_bridge.c、Bridge 内部専用)。 */
+void mx68k_fdd_sound_frame_tick(void);
+void mx68k_fdd_sound_motor_reset(void);
 
 /* P509 (D-48): m68000_bridge.c 定義の診断プローブ。本サイクルの変更を
  * Bridge の 2 ファイルに閉じるため、宣言をヘッダではなくここに置く。
@@ -1817,6 +1821,8 @@ int mx68k_init(void) {
     debug_log("[P686-EXTFDD] init/reset: enabled=%d -> wired=%d drives=%d\n",
               (int)g_ext_fdd_enabled, g_ext_fdd_wired, g_ext_fdd_wired ? 4 : 2);
     p509_fdc_mirror_reset();   /* P509: Bridge 側コマンドミラーを fdc.c と同時に巻き戻す */
+    mx68k_fdseek_set_fast(g_fd_fast_access);   /* P1169 */
+    mx68k_fdseek_reset("init");        /* P1169: 保留破棄・PCN/SRT を FDC_Init に合わせて巻き戻す */
     /* P776: ゲスト起点電源OFF検出の状態機械を巻き戻す。★cold boot 経路にも
      * 必要 —— 電源OFF 後の電源ON は stopEmulation → startEmulation =
      * mx68k_init() を通るため、ここで巻き戻さないと「一度ゲスト起点で
@@ -2263,6 +2269,8 @@ static void p504_dump_sram_boot_fields(const char* tag) {
 // ---- reset ----
 void mx68k_reset_hard(void) {
     debug_log("[MX68K] mx68k_reset_hard() START\n");
+    /* P1161: リセット後はゲストが $E94007 を書き直すまでモーター音を止める */
+    mx68k_fdd_sound_motor_reset();
 
     /* P748: 実行制御の「一時的」な状態だけをリセットで解除する。
      * 停止中に ⌘R を押した場合、これが無いとリセット後も CPU が止まったままで、
@@ -2618,6 +2626,7 @@ void mx68k_reset_hard(void) {
     debug_log("[P686-EXTFDD] init/reset: enabled=%d -> wired=%d drives=%d\n",
               (int)g_ext_fdd_enabled, g_ext_fdd_wired, g_ext_fdd_wired ? 4 : 2);
     p509_fdc_mirror_reset();   /* P509: Bridge 側コマンドミラーを fdc.c と同時に巻き戻す */
+    mx68k_fdseek_reset("hardreset");   /* P1169: 保留破棄・PCN/SRT を FDC_Init に合わせて巻き戻す */
     /* P776: ゲスト起点電源OFF検出の状態機械を巻き戻す(ハードリセットで
      * 再武装 —— 実機のリセットでも電源OFF シーケンスの途中状態は残らない)。 */
     p776_poweroff_state_reset();
@@ -3930,6 +3939,7 @@ static int consume_pending_ops(void) {
      * g_state_op_seq をポーリングするので、この順序は実害のある欠陥への対策という
      * より一貫性のためのもの。 */
     if (atomic_load(&g_pending_save)) {
+        mx68k_fdseek_flush("state_save");   /* P1169: 保留中の Seek 完了を先に Core へ(状態に割込み要求を含める) */
         int rc = do_save_state(g_pending_state_path);
         debug_log("[P198] do_save_state('%s') rc=%d\n", g_pending_state_path, rc);
         atomic_store(&g_state_op_rc, rc);
@@ -3939,8 +3949,11 @@ static int consume_pending_ops(void) {
         return 1;
     }
     if (atomic_load(&g_pending_load)) {
+        mx68k_fdseek_flush("state_load");   /* P1169: 渡すだけ。割込みの取り下げはしない(ロード失敗時の hang 防止) */
         int rc = do_load_state(g_pending_state_path);
         debug_log("[P198] do_load_state('%s') rc=%d\n", g_pending_state_path, rc);
+        /* P1161: ロード後はゲストが $E94007 を書き直さないため、モーター音を止めておく */
+        if (rc == 0) mx68k_fdd_sound_motor_reset();
         mx68k_fdlat_reset(rc);   /* P940: 復元後にゲートを開放側へ(rc の成否に関わらず。T-7 は [P198] 行の直後に reset 行を期待) */
         atomic_store(&g_state_op_rc, rc);
         atomic_store(&g_state_op_kind, 2);
@@ -5405,6 +5418,7 @@ void mx68k_run_frame(void) {
                 }
             }
             mx68k_fdlat_tick_line(g_p641_frame_clocks_10m, vl, vline_total_val);   /* P940: ゲスト時間加算(OFF 時即 return) */
+            mx68k_fdseek_tick_line(g_p641_frame_clocks_10m, vl, vline_total_val);  /* P1169: Seek 完了待ちの解放判定 */
             vl++;
             clk_line_start = clk_next;                                                    /* P657 */
             clk_next = (int32_t)(((int64_t)clk_total * (vl + 1)) / vline_total_val);  /* MPX 535 */
@@ -6177,6 +6191,8 @@ void mx68k_run_frame(void) {
     /* P510 (D-32): 外付け SCSI の SCTL 生値 + SSTS 読み出し総数 + 割込み要求数。
      * [P510-EXTIRQ] の発火有無とは独立に無条件で出す分母行(ゲートは関数側)。 */
     p510_ext_scsi_dump();
+    /* P1161: 1フレーム実行した印(オーディオスレッドがフレーム停止を検出する) */
+    mx68k_fdd_sound_frame_tick();
     frame_num++;
 #if P82XG_ENABLE
     /* P82-X-G: FDC/IOC レジスタアクセストレースの VERDICT one-shot。frame>=95 に
@@ -8820,6 +8836,7 @@ int mx68k_fdd_usleep_shim(useconds_t microseconds) {
 
 void mx68k_set_fd_fast_access(int enabled) {
     g_fd_fast_access = enabled ? 1 : 0;
+    mx68k_fdseek_set_fast(g_fd_fast_access);   /* P1169: 値の格納のみ(解放は走査線 tick で行う) */
 }
 
 /* P773 — 基本16KB(mx68k_sram_save)と64KB拡張(sram_ext_save)の両方を

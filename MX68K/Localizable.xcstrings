@@ -3295,6 +3295,16 @@
         }
       }
     },
+    "FDD Access Sound": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FDDアクセス音"
+          }
+        }
+      }
+    },
     "FDD0…": {
       "extractionState": "stale",
       "localizations": {
@@ -5393,6 +5403,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "周辺機器"
+          }
+        }
+      }
+    },
+    "Plays floppy drive motor and seek sounds.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "フロッピードライブのモーター音とシーク音を鳴らします。"
           }
         }
       }

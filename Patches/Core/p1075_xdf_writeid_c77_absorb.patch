@@ -1,11 +1,11 @@
 # P1075: FDC WRITE ID で存在しないシリンダ77(C77H0)への要求を正常終了で吸収(D-119、FORMAT.X 完走)
 #
 # 分類: A(独立2参照実装[XM6・XEiJ]で実証済みの「構造」の移植。逐語移植ではない——P977/P982 の前例に倣う)
-# 出典リポジトリ: XM6 2.06(mainline、/Volumes/WD 8TB HDD/Develop/xm6)・XEiJ 0.26.10.08(/Users/toshinari/Desktop/XEiJ_0261008)の独立2者一致
+# 出典リポジトリ: XM6 2.06(mainline、/Volumes/WD 8TB HDD/Develop/xm6)・XEiJ 0.26.10.08($HOME/Desktop/XEiJ_0261008)の独立2者一致
 # 参照コミットハッシュ: XM6/XEiJ はどちらも git 管理外のため sha256 で版を固定する。生出力(本パッチ作成時に実行):
-#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp" /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp" $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   fa84af130e95bf819c314c03afcb0cef47b114e91ba2c628c2ce602af27a2946  /Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp
-#   7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   (XEiJ の FDC.java は P982 と同一版。XM6 は mainline 2.06 のソースを読んだもので、ユーザーが使う XM6 TypeG[クローズドソース]の挙動は未確認)
 # 同じ欠陥の共有先(修正無し、本パッチの対象外。px68k 系統で共有された欠陥):
 #   px68k本家 74ddbb3 x68k/disk_xdf.c:128 / px68k-libretro 617574f x68k/disk_xdf.c:128 / MPX68K 42fc340 X68000 Shared/px68k/x68k/disk_xdf.c:143
@@ -26,7 +26,7 @@
 #   各行頭の「#   | 」はヘッダ用の接頭辞。
 #
 # --- XEiJ xeij/FDC.java:3363-3387(fduWriteIdEPhaseEnd: 上限+1 シリンダは無視して正常終了)
-#   $ sed -n 3363,3387p /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
+#   $ sed -n 3363,3387p $HOME/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
 #   |         int o = fduCalcOffset ();
 #   |         if (o < 0) {  //セクタが存在しない
 #   |           //FORMAT.Xが1トラック余分にフォーマットしようとするので、シリンダが上限+1のときはエラーにせず無視する

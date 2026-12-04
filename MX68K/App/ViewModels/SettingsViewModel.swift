@@ -31,6 +31,7 @@ class SettingsViewModel: ObservableObject {
     // P512: チップ別音量(Core の ADPCM_SetVolume / OPM_SetVolume と同じ 0-16 スケール)
     @Published var adpcmVolume: Int = 15
     @Published var opmVolume: Int = 16
+    @Published var fddAccessSound: Bool = false   // P1160
     @Published var mercuryUnit: Bool = false
     @Published var midiEnabled: Bool = false   // P488: MIDI ボード(CZ-6BM1)
     @Published var externalFDDUnit: Bool = false   // P686 (D-70): 外付け FDD ユニット
@@ -138,6 +139,7 @@ class SettingsViewModel: ObservableObject {
         config.audio.sampleRate = audioSampleRate
         config.audio.adpcmVolume = adpcmVolume   // P512
         config.audio.opmVolume   = opmVolume     // P512
+        config.audio.fddAccessSound = fddAccessSound   // P1160
         config.extensions.mercuryUnit = mercuryUnit
         config.extensions.midiEnabled = midiEnabled
         config.extensions.externalFDDUnit = externalFDDUnit   // P686
@@ -207,6 +209,7 @@ class SettingsViewModel: ObservableObject {
         audioSampleRate = config.audio.sampleRate
         adpcmVolume = config.audio.adpcmVolume   // P512
         opmVolume   = config.audio.opmVolume     // P512
+        fddAccessSound = config.audio.fddAccessSound   // P1160
         mercuryUnit = config.extensions.mercuryUnit
         midiEnabled = config.extensions.midiEnabled
         externalFDDUnit = config.extensions.externalFDDUnit   // P686

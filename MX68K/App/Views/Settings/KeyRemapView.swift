@@ -165,7 +165,7 @@ struct KeyRemapView: View {
                 Text("Choose which host key sends each X68000 key. SHIFT, CTRL and CAPS are not listed: macOS reports them as modifier flags, so they cannot be remapped here.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                // P857: 連射チェックボックスの意味が画面上から読み取れないという石井さんの
+                // P857: 連射チェックボックスの意味が画面上から読み取れないというユーザーの
                 // 実機hands-on指摘(P856 T-3)を受けて追加。
                 Text("The checkbox next to each row's Change button turns Auto-Fire on for that key — holding the key down repeats it automatically.")
                     .font(.subheadline).foregroundColor(.secondary)

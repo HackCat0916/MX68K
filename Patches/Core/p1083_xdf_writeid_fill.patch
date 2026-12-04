@@ -1,7 +1,7 @@
 # P1083: XDF_WriteID で WRITE ID の D パラメータ(埋め草)によりトラックのデータ領域を充填する(D-123)
 #
 # 分類: A(独立2参照実装[XM6・XEiJ]で実証済みの「構造」の移植。逐語移植ではない——P977/P982/P1075/P1079 の前例に倣う)
-# 出典リポジトリ: XM6 2.06(mainline、/Volumes/WD 8TB HDD/Develop/xm6)・XEiJ 0.26.10.08(/Users/toshinari/Desktop/XEiJ_0261008)の独立2者一致
+# 出典リポジトリ: XM6 2.06(mainline、/Volumes/WD 8TB HDD/Develop/xm6)・XEiJ 0.26.10.08($HOME/Desktop/XEiJ_0261008)の独立2者一致
 # 参照コミットハッシュ: XM6/XEiJ はどちらも git 管理外のため sha256 で版を固定する(下記「版固定」に生出力)。
 #   fdi.cpp・FDC.java の sha256 は P982/P1075/P1079/P1080 パッチヘッダ記載値と同一=同一版。
 #   (XM6 は mainline 2.06 のソースを読んだもので、ユーザーが使う XM6 TypeG[クローズドソース]の挙動は未確認)
@@ -49,10 +49,10 @@
 #   -include Bridge/px68k_compat.h -include Bridge/GamePad.h)で clang -fsyntax-only -Wall を通し、警告・エラー 0 件(適用前も 0 件)。
 #
 # 版固定(本パッチ作成時に実行した生出力):
-#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp" "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.h" /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp" "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.h" $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   | fa84af130e95bf819c314c03afcb0cef47b114e91ba2c628c2ce602af27a2946  /Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.cpp
 #   | 6687a1e361ef4971aa3dfb913519f5094ff11b46716c18c96dd2002faa46ee2d  /Volumes/WD 8TB HDD/Develop/xm6/vm/fdi.h
-#   | 7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   | 7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   $ git -C "/Volumes/WD 8TB HDD/Develop/px68k" rev-parse HEAD
 #   | 74ddbb37b4e12b77362a4e12f28ceb5aaa593684
 #   $ git -C "/Volumes/WD 8TB HDD/Develop/px68k" log -1 --oneline -- x68k/disk_xdf.c
@@ -132,7 +132,7 @@
 #   |             break;
 #
 # --- XEiJ xeij/FDC.java:3220-3232(WRITE ID の C-Phase 定義: [5] D = データ部に書き込むデータ)/ :3381-3384(エントリ単位の充填)
-#   $ sed -n 3220,3232p /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
+#   $ sed -n 3220,3232p $HOME/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
 #   |     //fduCommandWriteId ()
 #   |     //  0x0d  WRITE ID
 #   |     //    1トラックフォーマットする。別名Format Write
@@ -146,7 +146,7 @@
 #   |     //    [4]          GPL   Gap Length       Gap3に書き込む長さ
 #   |     //    [5]          D     Data             データ部に書き込むデータ
 #   |     //  E-Phase
-#   $ sed -n 3381,3384p /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
+#   $ sed -n 3381,3384p $HOME/Desktop/XEiJ_0261008/xeij/FDC.java | expand -t 4
 #   |         } else {  //セクタが存在する
 #   |           Arrays.fill (fduImage, o, o + (128 << fduPNN), fdcCommandBuffer[5]);  //初期化データで充填する
 #   |           fduWritten = true;

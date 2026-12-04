@@ -86,7 +86,7 @@ MX68Kの動作には、実機由来のX68000 BIOS ROMファイルが必要です
 |------|------|------|------|
 | `IPLROM.DAT` | IPL ROM（無印〜XVI） | 131,072 バイト | 必須 |
 | `CGROM.DAT` | キャラクタジェネレータROM | 786,432 バイト | 必須 |
-| `IPLROM30.DAT` | IPL ROM（X68030モード） | 131,072 バイト | 任意 |
+| `IPLROM30.DAT` | IPL ROM（X68030・040turbo・060turbo使用時のみ） | 131,072 バイト | 任意 |
 | `ROM30.DAT` | X68030用ROM（$FC0000〜$FDFFFF）、対応する`IPLROM30.DAT`と組で使用 | 131,072 バイト | 任意（設定画面「BIOS」タブで明示指定、自動検出されない。X68030/060turboのみ有効、040turboでは使用しない） |
 | `SCSIINROM.DAT` | 内蔵SCSI起動用IPL ROM | 8,192 バイト | 任意（内蔵SCSIから起動する場合） |
 | `SCSIEXROM.DAT` | 外付けSCSIボード（CZ-6BS1相当）起動用IPL ROM | 8,192 バイト | 任意（外付けSCSIから起動する場合） |
@@ -101,7 +101,7 @@ MX68K requires original X68000 BIOS ROM files obtained from a real machine (they
 |------|-------------|------|----------|
 | `IPLROM.DAT` | IPL ROM (Original–XVI) | 131,072 bytes | Yes |
 | `CGROM.DAT` | Character Generator ROM | 786,432 bytes | Yes |
-| `IPLROM30.DAT` | IPL ROM (X68030 mode) | 131,072 bytes | Optional |
+| `IPLROM30.DAT` | IPL ROM (used only for X68030 / 040turbo / 060turbo) | 131,072 bytes | Optional |
 | `ROM30.DAT` | X68030 ROM ($FC0000–$FDFFFF), paired with its matching `IPLROM30.DAT` | 131,072 bytes | Optional (set the path explicitly in the BIOS settings tab — not auto-detected; used only on X68030/060turbo, never on 040turbo) |
 | `SCSIINROM.DAT` | Internal SCSI boot IPL ROM | 8,192 bytes | Optional (booting from internal SCSI) |
 | `SCSIEXROM.DAT` | External SCSI board (CZ-6BS1) boot IPL ROM | 8,192 bytes | Optional (booting from external SCSI) |
@@ -140,6 +140,10 @@ On first launch, no floppy disk is inserted. Only the X68000 hardware boots, wit
 
 **FD2/FD3（外付けFDDユニット）:** 設定画面の「Hardware」タブで「外付け FDD ユニット(ドライブ 2 / 3)」をオンにし、「適用」後にハードリセット（⌘R）すると、FD2/FD3の2台が追加されます（実機で外付けFDDユニットを接続した状態に相当し、オフのときはHuman68kにC:/D:ドライブが現れません）。FD2/FD3の挿入・イジェクトは File メニューの「FD ドライブ (FD2)」/「FD ドライブ (FD3)」からのみ行えます（ツールバー・ドラッグ&ドロップは FD0/FD1 のみ対応）。
 
+**アクセスタイミング:** ディスクイメージ使用時のシーク・回転待ち・シーク後の整定待ち・FORMATにかかる時間は、既定で実機X68000のドライブに近づけてあります。そのため、読込みやFORMATは実機と同じくらいの時間がかかります（以前のバージョンより遅くなります）。速さを優先する場合は、設定画面「Hardware」タブの「高速化オプション」にある「FD アクセス高速化」をオンにしてください。オンのときはこれらの待ち時間を入れません（即時反映）。なお、ディスクの回転タイミングを利用するコピープロテクトを持つソフトでは、「FD アクセス高速化」をオンにすると動作が変わることがあります。
+
+**アクセス音:** 設定画面「Audio」タブの「FDDアクセス音」をオンにすると（既定オフ）、ディスクイメージへのアクセス時に、実機X68000のドライブの録音をもとにしたモーター音・シーク音・リキャリブレート音が鳴ります。ふろっぴU君のドライブでは鳴りません。
+
 **English:**
 
 You can mount a floppy disk image in any of the following ways:
@@ -153,6 +157,10 @@ Supported formats: `.xdf` `.dim` `.d88` `.hdm` `.2hd` `.img` `.zip` (a selection
 Eject via the toolbar's eject button or the File menu. The padlock icon toggles write protection.
 
 **FD2/FD3 (external FDD unit):** turn on "External FDD Unit (drives 2 and 3)" in the "Hardware" settings tab, press "Apply", then perform a hard reset (⌘R) to add two more drives, FD2/FD3 (this corresponds to attaching an external FDD unit to a real machine; when it is off, Human68k shows no C:/D: drive). FD2/FD3 can be inserted/ejected only from the File menu's "FD Drive (FD2)" / "FD Drive (FD3)" (the toolbar and drag & drop support FD0/FD1 only).
+
+**Access timing:** when using disk images, seek, rotational wait, post-seek settling, and FORMAT times are brought close to a real X68000 drive by default. As a result, reading and FORMAT take about as long as on real hardware (slower than in earlier versions). If you prefer speed, turn on "Fast FD Access" in the "Speed-up Options" section of the "Hardware" settings tab; while it is on, these waits are not inserted (applies immediately). Note that for software with copy protection that relies on disk rotation timing, turning on "Fast FD Access" may change its behavior.
+
+**Access sound:** turning on "FDD Access Sound" in the "Audio" settings tab (off by default) plays motor, seek, and recalibrate sounds based on recordings of a real X68000 drive when a disk image is accessed. These sounds are not played for FloppyU drives.
 
 ### ふろっぴU君（実機5インチFDD） / FloppyU (Real 5.25-inch Floppy Drives)
 
@@ -272,7 +280,7 @@ The right end of the status bar has a power lamp and a power button. Pressing th
 | 設定を開く | ⌘, |
 | フルスクリーン切替 | ^⌘F |
 | 表示倍率 1x / 1.5x / 2x | ⌘1 / ⌘2 / ⌘3 |
-| ソフトウェアキーボード | ⌘⌥K |
+| ソフトウェアキーボード | ⌘⌥K（通常キーは押し続けるとキーリピート） |
 | マウスキャプチャ切替 | ⌘⌥M |
 
 X68000本体はJIS配列キーボードを採用しているため、macOSのキーとX68000のキーの対応が一部異なります。主な対応は以下のとおりです（設定画面の「Input」タブでさらに個別リマップも可能）。
@@ -303,7 +311,7 @@ X68000本体はJIS配列キーボードを採用しているため、macOSのキ
 | Open settings | ⌘, |
 | Toggle fullscreen | ^⌘F |
 | Display scale 1x / 1.5x / 2x | ⌘1 / ⌘2 / ⌘3 |
-| Software keyboard | ⌘⌥K |
+| Software keyboard | ⌘⌥K (regular keys repeat while held down) |
 | Toggle mouse capture | ⌘⌥M |
 
 The X68000 uses a JIS keyboard layout, so some macOS keys map differently to X68000 keys. The main mappings are below (further individual remapping is available under the "Input" tab in settings):
@@ -323,6 +331,14 @@ The X68000 uses a JIS keyboard layout, so some macOS keys map differently to X68
 **English:**
 
 From the "Input" tab in settings, you can individually choose the controller connected to Port 1 / Port 2. In addition to the standard 2-button pad, CPSF-MD (6-button), Magical Pad (4-button), and XPD-1LR (for Libble Rabble and Crazy Climber, which use a pad with two separate D-pads — the left stick drives the first D-pad, the right stick drives the second) profiles are supported.
+
+### MIDI出力遅延 / MIDI Output Delay
+
+設定画面「Audio」タブでMIDIボード（CZ-6BM1）をオンにすると表示される「出力遅延」で、MIDIデータを送り出すタイミングを遅らせる時間を0〜1000msの範囲で1ms単位で調整できます（「適用」で反映）。新しく設定を作成した場合の既定値は65ms（内蔵MT-32音源に合わせた値）です。既に設定を保存している場合は、保存されている値がそのまま使われます（以前のバージョンの既定値は0msでした。必要に応じて変更してください）。
+
+**English:**
+
+When the MIDI board (CZ-6BM1) is turned on in the "Audio" settings tab, the "Output Delay" setting appears. It sets how long MIDI data output is delayed, from 0 to 1000 ms in 1 ms steps (applied with "Apply"). The default for newly created settings is 65 ms (a value suited to the internal MT-32 synthesizer). If you have already saved your settings, the saved value continues to be used (earlier versions defaulted to 0 ms; change it if needed).
 
 ## 5. iOS版の操作 / Operating the iOS Version
 
@@ -349,14 +365,14 @@ iOS版にはメニューバー・キーボードショートカットが無く�
 
 - **仮想パッド** — 画面上のジョイスティックとトリガーボタンでジョイスティック入力を行います。画面幅が選択中のトリガーボタンのサイズに対して足りない場合（iPhone縦向きでサイズを大きくしたときなど）は表示されません。
 - **タッチマウス** — 有効にすると画面全体がトラックパッドになります（1本指ドラッグ=マウス移動、1本指タップ=左クリック、2本指タップ=右クリック）。タッチマウスが有効な間は仮想パッドは表示されません。
-- **ソフトウェアキーボード** — iPadやiPhone横向きなど、十分な画面幅がある場合に画面下部へ重ねて表示できます。
+- **ソフトウェアキーボード** — iPadやiPhone横向きなど、十分な画面幅がある場合に画面下部へ重ねて表示できます。通常キーは押し続けるとキーリピートします。
 - **物理キーボード** — Bluetooth等で接続したハードウェアキーボードから入力できます（押し続けるとキーリピートします）。
 
 仮想パッドの不透明度・トリガーボタンのサイズ（Small/Medium/Large）・A/Bボタンの連射（オートファイア）・A/Bボタンの入れ替え、およびソフトウェアキーボードの不透明度は、設定画面「Hardware」タブの「タッチ操作」セクションで変更できます（即時反映）。
 
 ### 設定画面 / Settings
 
-iOS版の設定画面は **BIOS / Hardware / Audio / SASI / SCSI** の5タブ構成です（macOS版にある General / Input / Windrv タブはありません）。macOS版では Emulator メニュー（⌘⇧T）で行うターボのON/OFFは、iOS版では「Hardware」タブの「高速化オプション」にあるボタンで切り替えます。設定の変更は「適用」で反映されます。
+iOS版の設定画面は **General / BIOS / Hardware / Audio / SASI / SCSI** の6タブ構成です（macOS版にある Input / Windrv タブはありません。iOS版の General タブにはデバッグログのオン/オフのみがあります）。macOS版では Emulator メニュー（⌘⇧T）で行うターボのON/OFFは、iOS版では「Hardware」タブの「高速化オプション」にあるボタンで切り替えます。設定の変更は「適用」で反映されます。
 
 ### ディスクイメージ / Disk Images
 
@@ -392,14 +408,14 @@ In portrait, the control buttons run along the top of the screen and the status 
 
 - **Virtual Pad** — an on-screen joystick with trigger buttons for joystick input. It is not shown when the screen is too narrow for the selected trigger-button size (e.g. an iPhone in portrait with a larger button size).
 - **Touch Mouse** — when enabled, the whole screen acts as a trackpad (one-finger drag = move the mouse, one-finger tap = left click, two-finger tap = right click). The virtual pad is hidden while the touch mouse is enabled.
-- **Software Keyboard** — can be overlaid at the bottom of the screen when it is wide enough, e.g. on iPad or an iPhone in landscape.
+- **Software Keyboard** — can be overlaid at the bottom of the screen when it is wide enough, e.g. on iPad or an iPhone in landscape. Regular keys repeat while held down.
 - **Physical Keyboard** — you can type on a hardware keyboard connected via Bluetooth etc. (holding a key down repeats it).
 
 The virtual pad's opacity, the trigger-button size (Small/Medium/Large), A/B auto-fire, A/B button swap, and the software keyboard's opacity can be changed in the "Touch Controls" section of the "Hardware" settings tab (changes apply immediately).
 
 ### Settings
 
-The iOS Settings screen has five tabs: **BIOS / Hardware / Audio / SASI / SCSI** (the General / Input / Windrv tabs of the macOS version are not available). Turbo, which the macOS version toggles from the Emulator menu (⌘⇧T), is toggled on iOS with the button in the "Speed-up Options" section of the "Hardware" tab. Settings changes take effect when you tap "Apply".
+The iOS Settings screen has six tabs: **General / BIOS / Hardware / Audio / SASI / SCSI** (the Input / Windrv tabs of the macOS version are not available; on iOS, the General tab only has the debug log on/off switch). Turbo, which the macOS version toggles from the Emulator menu (⌘⇧T), is toggled on iOS with the button in the "Speed-up Options" section of the "Hardware" tab. Settings changes take effect when you tap "Apply".
 
 ### Disk Images
 
@@ -422,7 +438,7 @@ From the Monitor menu, you can open any of 28 monitor panels individually — CP
 
 ### 「開発元が未確認のため開けません」と表示される / "Cannot be opened because the developer cannot be verified"
 
-本アプリはApple公証（notarization）を受けていません。以下のいずれかで起動できます。
+配布版のDMG（GitHubのリリースページで公開しているもの）はApple公証（notarization）済みのため、通常はこの表示は出ません。ソースからビルドした`MX68K.app`は公証を受けていないため、この表示が出ることがあります。その場合は以下のいずれかで起動できます。
 
 1. `MX68K.app` を **右クリック（またはControl+クリック）→「開く」** を選択
 2. それでも開けない場合は、システム設定 →「プライバシーとセキュリティ」の最下部に表示される「このまま開く」ボタンを押す
@@ -430,7 +446,7 @@ From the Monitor menu, you can open any of 28 monitor panels individually — CP
 
 **English:**
 
-This app is not notarized by Apple. You can launch it using any of the following:
+The distributed DMG (published on the GitHub Releases page) is notarized by Apple, so this message normally does not appear. A `MX68K.app` you build from source is not notarized and may show this message. In that case, you can launch it using any of the following:
 
 1. **Right-click (or Control-click) `MX68K.app` → "Open"**
 2. If that doesn't work, go to System Settings → "Privacy & Security" and click "Open Anyway" near the bottom of the page

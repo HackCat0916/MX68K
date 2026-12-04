@@ -80,7 +80,7 @@ struct GamepadRemapView: View {
                 }
                 // P853: TRIG1/TRIG2 の連射(オートファイア)ON/OFF。iOS 版と同じく対象は
                 // 基礎バンクの 2 ボタンのみで、プロファイルに関わらず常時表示する。
-                // ★実機hands-on確認で発覚・特定した不具合(石井さん報告、2026-10-02):
+                // ★実機hands-on確認で発覚・特定した不具合(ユーザー報告、2026-10-02):
                 //   上の「基本」Section と本 Section が同一 List 内で同じ
                 //   Identifiable 要素(GamepadFunction.trig1/trig2、既定 id=rawValue)を
                 //   それぞれ ForEach で使うと、SwiftUI がビューIDの衝突により本 Section 側の

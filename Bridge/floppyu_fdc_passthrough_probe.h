@@ -34,6 +34,9 @@ typedef struct {
  * assigned_base は 0(ドライブ0/1)または 2(ドライブ2/3、ext_fdd_wired 時のみ有効)。 */
 void mx68k_floppyu_fdcpt_install(const char *site, int enabled, int32_t assigned_base, int ext_fdd_wired);
 
+/* P1169: 読取り専用。振り分け器無効なら -1、有効なら直近の owner(0=CORE)。ログ記録専用 */
+int mx68k_floppyu_fdcpt_owner_for_probe(void);
+
 /* フレーム末に1回呼ぶ。有効時のみ 300 フレームごとに集計行を出す。 */
 void mx68k_floppyu_fdcpt_tick_frame(void);
 

@@ -1,11 +1,11 @@
 # P982: FDC SENSE INTERRUPT STATUS を「シーク終了割込み保留時は ST0+PCN の2バイト、それ以外は 0x80 の1バイト」へ(D-101)
 #
 # 分類: A(独立2参照実装[XM6・XEiJ]で実証済みの「構造」の移植。逐語移植ではない——P977の「値の移植」の前例に倣う)
-# 出典リポジトリ: XM6 2.06(mainline、/Volumes/WD 8TB HDD/Develop/xm6)・XEiJ 0.26.10.08(/Users/toshinari/Desktop/XEiJ_0261008)の独立2者一致
+# 出典リポジトリ: XM6 2.06(mainline、/Volumes/WD 8TB HDD/Develop/xm6)・XEiJ 0.26.10.08($HOME/Desktop/XEiJ_0261008)の独立2者一致
 # 参照コミットハッシュ: XM6/XEiJ はどちらも git 管理外のため sha256 で版を固定する。生出力(本パッチ作成時に実行):
-#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdc.cpp" /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   $ shasum -a 256 "/Volumes/WD 8TB HDD/Develop/xm6/vm/fdc.cpp" $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   71bf9da88553a2119aa7797c1b4e8590d7daf18abb409f5a30bb33c7439fe1a4  /Volumes/WD 8TB HDD/Develop/xm6/vm/fdc.cpp
-#   7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java
+#   7c240af5ab8f0310f88ee4e0a39dbab411027d74b4a894ad1e5f4a6b7d98fdf3  $HOME/Desktop/XEiJ_0261008/xeij/FDC.java
 #   (XM6 は XM6src.txt の版表記「version 2.06」。XEiJ はディレクトリ名 XEiJ_0261008。
 #    ※XM6 は mainline 2.06 のソースを読んだもので、ユーザーが使う XM6 TypeG[クローズドソース]の挙動は未確認)
 # 同じ欠陥の共有先(修正無し、本パッチの対象外。px68k 系統で共有された欠陥):
@@ -128,7 +128,7 @@
 # --- XEiJ xeij/FDC.java:1653-1722 fdcCommandSenseInterruptStatus()
 #   (デバッグ出力の行[FDC_DEBUG_TRACE/System.out を含む行]と、閉じ括弧だけの行を下記 grep で除いた。行末コメントは原文のまま)
 #   (FDC_ST0_IC の定義: xeij/FDC.java:153 `public static final int FDC_ST0_IC = 0x80 << 24;`、ユニット別 PCN: :1924 `public int fduPCN;`)
-#   $ sed -n 1653,1722p /Users/toshinari/Desktop/XEiJ_0261008/xeij/FDC.java | grep -v -e FDC_DEBUG_TRACE -e System.out -E -e '^[[:space:]]*}[[:space:]]*$'
+#   $ sed -n 1653,1722p $HOME/Desktop/XEiJ_0261008/xeij/FDC.java | grep -v -e FDC_DEBUG_TRACE -e System.out -E -e '^[[:space:]]*}[[:space:]]*$'
 #   |   public static void fdcCommandSenseInterruptStatus () {
 #   |     //R-Phaseに移行するとき
 #   |     IOInterrupt.ioiFdcFall ();  //FDC割り込み要求(INT)を0にする

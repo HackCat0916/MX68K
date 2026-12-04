@@ -1,6 +1,6 @@
 <!--
   このファイルは github.com/HackCat0916/MX68K（公開リポジトリ）に
-  README.md として置く下書き(2026-08-24、P682後「保留」解除・公開作業
+  README.md として置く下書き(2026-08-24、「保留」解除・公開作業
   開始。同日、日本語の後ろに英訳を併記する形式へ変更。2026-09、ソース
   コード一式(mac/iOS)を公開する方針転換に伴い全面改訂)。
 
@@ -22,14 +22,14 @@ Sharp X68000のエミュレータを、macOS/iOS向けにSwiftUIとMetalでネ�
 
 このリポジトリでは、**ソースコード一式**（macOS/iOS両ターゲット）を公開しています。
 ビルド方法は [USAGE.md](USAGE.md) を参照してください。macOS版のビルド済み実行モジュール
-（`.app` / `.dmg`）は [Releases](../../releases) でも配布しています。
+（`.dmg`）は [Releases](../../releases) でも配布しています。
 
 A native macOS/iOS port of the Sharp X68000 emulator, built with SwiftUI and Metal.
 The emulation core reuses the proven C/C++ sources of [px68k](https://github.com/hissorii/px68k) (by hissorii), with the GUI layer built in Swift/SwiftUI.
 
 This repository publishes the **full source code** (both the macOS and iOS targets).
 See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
-(`.app` / `.dmg`) are also distributed via [Releases](../../releases).
+(`.dmg`) are also distributed via [Releases](../../releases).
 
 ---
 
@@ -45,7 +45,7 @@ See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
 - **ドラッグ&ドロップマウント** — ディスクイメージをウィンドウにドロップしてFDDマウント（**FD のみ** — HDD/SCSI/CD-ROM/MOイメージは各設定画面の該当行へD&D可）
 - **フロッピードライブ最大4台** — FD0/FD1に加え、設定画面「Hardware」タブの「外付けFDDユニット」を有効にするとFD2/FD3も使用可能（FD2/FD3の挿入・イジェクトはmacOS版のFileメニューのみ）
 - **ふろっぴU君対応（macOS版のみ）** — TNB製作所製「ふろっぴU君」をUSB接続し、実機の5インチFDDに入れた本物のフロッピーディスクを読み書き・FORMAT（書込み・FORMATは既定オフ）。**専用ハードウェアが必要**（[詳細](#ふろっぴu君実機fdd接続--floppyu-real-floppy-drive-connection)）
-- **キーボード入力** — X68000のJISキーボードレイアウトに対応、キーリマップ設定・ソフトウェアキーボード対応
+- **キーボード入力** — X68000のJISキーボードレイアウトに対応、キーリマップ設定・ソフトウェアキーボード対応（ソフトウェアキーボードの通常キーは押し続けるとキーリピート）
 - **クロック設定** — 10〜25MHz（実機・改造機相当の8段階）と50/100/200MHz（実験的）の固定選択肢、または1〜64,000MHzの任意値（カスタム入力）。ハードリセット不要で反映
 - **ターボ / ノーウェイト** — 2x〜5x固定倍率、または上限無しの専用スレッド駆動ノーウェイトモード
 - **ゲームパッド対応** — 2ポート対応、複数ボタンプロファイル（Standard / CPSF-MD / マジカルパッド / XPD-1LR[リブルラブル・クレイジークライマー用]）
@@ -58,6 +58,8 @@ See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
 - **CD-ROM（ISO・Mode1）マウント** — SCSI ID6固定スロット（CD-DA・CDブートは非対応）
 - **Windrv** — Macのフォルダを共有ドライブとしてゲストからファイル読み書き
 - **走査線エフェクト** — CRTディスプレイ風の表示効果をオン/オフ切替
+- **FDDアクセス音** — ディスクイメージへのアクセス時に、実機X68000のドライブの録音をもとにしたモーター音・シーク音・リキャリブレート音を再生（設定画面「Audio」タブの「FDDアクセス音」、既定オフ。ふろっぴU君のドライブでは鳴りません）
+- **実機相当のFDアクセスタイミング** — ディスクイメージ使用時のシーク・回転待ち・シーク後の整定待ち・FORMATにかかる時間を実機X68000のドライブに近づけています（既定）。設定画面「Hardware」タブの「FD アクセス高速化」をオンにすると、これらの待ち時間を入れずに動作します
 - **拡張ボード** — MIDI（CZ-6BM1相当、外部MIDI出力）・Mercury Unit（MK-MU1相当）。両方を同時に装着可能
 - **内蔵MIDI音源** — Roland MT-32（mt32emu）・Roland SC-55（Nuked-SC55）のソフトウェアエミュレーション内蔵。外部MIDI機器不要（ROMファイルは別途ご用意ください）
 - **28種のモニタパネル** — CPU/CRTC/ビデオコントローラ/BG/サウンド/パレット/入力/ストレージ/MIDI/RTC/スプライト/OPMキーボード/OPMオペレータ/MIDIキーボード/逆アセンブル/DMAC/割込みレジスタ/デバッガ/ログビューワー等（System/Processor/Device/Sound/Peripherals/Video/Rendererの7グループに整理）
@@ -75,7 +77,7 @@ See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
 - **Drag & Drop Mounting** — drop a disk image onto the window to mount it as FDD (**FD only** — HDD/SCSI/CD-ROM/MO images can be dropped onto the corresponding row in each settings tab)
 - **Up to 4 Floppy Drives** — in addition to FD0/FD1, enabling "External FDD Unit" in the "Hardware" settings tab adds FD2/FD3 (inserting/ejecting FD2/FD3 is available only from the File menu on macOS)
 - **FloppyU Support (macOS only)** — connect TNB製作所's "FloppyU" (ふろっぴU君) over USB to read, write, and FORMAT real floppy disks in real 5.25-inch drives (writing and FORMAT are off by default). **Requires the dedicated hardware** ([details](#ふろっぴu君実機fdd接続--floppyu-real-floppy-drive-connection))
-- **Keyboard Input** — X68000 JIS keyboard layout support, key remapping, on-screen software keyboard
+- **Keyboard Input** — X68000 JIS keyboard layout support, key remapping, on-screen software keyboard (regular keys on the software keyboard repeat while held down)
 - **Clock Speed** — fixed choices of 10–25 MHz (8 steps matching real and modified machines) and 50/100/200 MHz (experimental), or any value from 1 to 64,000 MHz (custom input). Applies without a hard reset
 - **Turbo / No-Wait** — fixed 2x–5x multipliers, or an uncapped dedicated-thread no-wait mode
 - **Gamepad Support** — 2 ports, multiple button profiles (Standard / CPSF-MD / Magical Pad / XPD-1LR [for Libble Rabble and Crazy Climber])
@@ -88,6 +90,8 @@ See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
 - **CD-ROM (ISO / Mode1) Mount** — dedicated SCSI ID6 slot (CD-DA and CD-boot are not supported)
 - **Windrv** — share a Mac folder as a guest-accessible drive for file read/write
 - **Scanline Effect** — toggleable CRT-style display effect
+- **FDD Access Sound** — plays motor, seek, and recalibrate sounds based on recordings of a real X68000 drive when a disk image is accessed ("FDD Access Sound" in the "Audio" settings tab, off by default; not played for FloppyU drives)
+- **Real-Hardware FD Access Timing** — when using disk images, seek, rotational wait, post-seek settling, and FORMAT times are brought close to a real X68000 drive (default). Turning on "Fast FD Access" in the "Hardware" settings tab runs without these waits
 - **Extension Boards** — MIDI (CZ-6BM1 equivalent, external MIDI output), Mercury Unit (MK-MU1 equivalent). Both can be installed at the same time
 - **Internal MIDI Synthesizers** — built-in software emulation of the Roland MT-32 (via mt32emu) and Roland SC-55 (via Nuked-SC55). No external MIDI device required (you must supply your own ROM files)
 - **28 Monitor Panels** — CPU/CRTC/video controller/BG/sound/palette/input/storage/MIDI/RTC/sprite/OPM keyboard/OPM operator/MIDI keyboard/disassembly/DMAC/interrupt registers/debugger/log viewer, etc. (organized into 7 groups: System/Processor/Device/Sound/Peripherals/Video/Renderer)
@@ -117,17 +121,18 @@ iOS版（iPhone/iPad）はmacOS版と同じエミュレーションコア・設�
 
 - **仮想パッド** — 画面上のジョイスティック+トリガーボタン（A/Bのオートファイア、A/B入れ替え、ボタンサイズ・不透明度の調整に対応）
 - **タッチマウス** — 画面全体をトラックパッドとして使用（1本指ドラッグ=移動、1本指タップ=左クリック、2本指タップ=右クリック）
-- **ソフトウェアキーボード** — 画面下部に重ねて表示するX68000配列のキーボード（iPadおよびiPhone横向きなど、十分な画面幅がある場合）
+- **ソフトウェアキーボード** — 画面下部に重ねて表示するX68000配列のキーボード（iPadおよびiPhone横向きなど、十分な画面幅がある場合。通常キーは押し続けるとキーリピート）
 - **物理キーボード** — Bluetooth等で接続したハードウェアキーボードからの入力（キーリピート対応）
 - **物理ゲームパッド** — Bluetooth/MFi対応コントローラ
 - **内蔵MIDI音源** — Roland MT-32（mt32emu）・Roland SC-55（Nuked-SC55）(macOS版と同じソフトウェアエミュレーション、ROMファイルは別途ご用意ください)
 - **外部MIDI出力** — USB-C/Lightning接続のUSB MIDIインターフェース経由で外部MIDI音源へ演奏可能。macOS版と同じ出力/入力デバイス選択UIに対応（実機hands-on確認済み）
+- **Mercury Unit** — 設定画面「Audio」タブで装着（一部のiPadでは音が途切れることがあります。その場合はオフにしてください）
 - **ステートセーブ/ロード** — ワンタップでの即時保存と、保存済み一覧からの読込
 - **ZIP圧縮FDイメージ** — ZIP内のFDイメージを展開してマウント（複数イメージ格納時は選択シート表示）
 - **HDD/SCSI/MO/CD-ROMのマウント** — ファイルをアプリ内へコピーせず、選択した元の場所を参照してマウント
 - **一時停止・ターボ/ノーウェイト・FDアクセス高速化**
 - **FDDの書込み禁止切替** — FDDメニューの「Write Protect」トグルで切替、ステータス表示にロックマーク表示
-- **設定タブ** — BIOS / Hardware / Audio / SASI / SCSI の5タブ
+- **設定タブ** — General / BIOS / Hardware / Audio / SASI / SCSI の6タブ（iOS版のGeneralタブはデバッグログのオン/オフのみ）
 
 **iOS版で現在使えない機能:**
 
@@ -135,9 +140,8 @@ iOS版（iPhone/iPad）はmacOS版と同じエミュレーションコア・設�
 - モニタパネル全般
 - Windrv（共有フォルダ）
 - ドラッグ&ドロップによるマウント
-- General / Input / Windrv の各設定タブ（キーリマップ設定を含む）
+- Input / Windrv の各設定タブ（キーリマップ設定を含む）
 - FD2/FD3の挿入・イジェクト
-- Mercury Unit（macOS版のみ）
 - 電源ボタン・ゲストソフトからの電源OFF要求の検出（現状macOS版のみ）
 - ふろっぴU君（実機FDD接続、macOS版のみ）
 
@@ -149,17 +153,18 @@ The iOS version (iPhone/iPad) shares the same emulation core and settings screen
 
 - **Virtual Pad** — an on-screen joystick with trigger buttons (supports A/B auto-fire, A/B swap, and adjustable button size and opacity)
 - **Touch Mouse** — uses the whole screen as a trackpad (one-finger drag = move, one-finger tap = left click, two-finger tap = right click)
-- **Software Keyboard** — an X68000-layout keyboard overlaid at the bottom of the screen (when the screen is wide enough, e.g. on iPad or an iPhone in landscape)
+- **Software Keyboard** — an X68000-layout keyboard overlaid at the bottom of the screen (when the screen is wide enough, e.g. on iPad or an iPhone in landscape; regular keys repeat while held down)
 - **Physical Keyboard** — input from a hardware keyboard connected via Bluetooth etc. (with key repeat)
 - **Physical Gamepad** — Bluetooth/MFi-compatible controllers
 - **Internal MIDI Synthesizers** — Roland MT-32 (mt32emu) and Roland SC-55 (Nuked-SC55), the same software emulation as the macOS version (you must supply your own ROM files)
 - **External MIDI Output** — play external MIDI gear via a USB-C/Lightning USB MIDI interface, with the same output/input device picker as the macOS version (verified hands-on)
+- **Mercury Unit** — install it from the "Audio" settings tab (audio may stutter on some iPad models; if so, turn it off)
 - **State Save / Load** — one-tap instant save, and loading from a list of saved states
 - **ZIP-compressed FD Images** — extracts and mounts FD images inside a ZIP (a selection sheet appears for multi-image archives)
 - **HDD/SCSI/MO/CD-ROM Mounting** — mounts the selected file in place, without copying it into the app
 - **Pause, Turbo/No-Wait, and Fast FD Access**
 - **FDD Write-Protect Toggle** — switch it from the FDD menu's "Write Protect" item; a lock mark appears in the status display
-- **Settings Tabs** — five tabs: BIOS / Hardware / Audio / SASI / SCSI
+- **Settings Tabs** — six tabs: General / BIOS / Hardware / Audio / SASI / SCSI (on iOS, the General tab only has the debug log on/off switch)
 
 **Features not currently available on iOS:**
 
@@ -167,9 +172,8 @@ The iOS version (iPhone/iPad) shares the same emulation core and settings screen
 - Monitor panels
 - Windrv (shared folder)
 - Drag & drop mounting
-- The General / Input / Windrv settings tabs (including key remapping)
+- The Input / Windrv settings tabs (including key remapping)
 - Inserting/ejecting FD2/FD3
-- Mercury Unit (macOS only)
 - The power button and detection of guest power-off requests (currently macOS only)
 - FloppyU (real floppy drive connection, macOS only)
 
@@ -207,7 +211,7 @@ build from source only), see [USAGE.md](USAGE.md).
 |------|------|------|------|
 | `IPLROM.DAT` | IPL ROM（無印〜XVI） | 131,072 バイト | 必須 |
 | `CGROM.DAT` | キャラクタジェネレータROM | 786,432 バイト | 必須 |
-| `IPLROM30.DAT` | IPL ROM（X68030モード） | 131,072 バイト | 任意 |
+| `IPLROM30.DAT` | IPL ROM（X68030・040turbo・060turbo使用時のみ） | 131,072 バイト | 任意 |
 | `ROM30.DAT` | X68030用ROM（$FC0000〜$FDFFFF）、対応する`IPLROM30.DAT`と組で使用 | 131,072 バイト | 任意（設定画面「BIOS」タブで明示指定、自動検出されない。X68030/060turboのみ有効、040turboでは使用しない） |
 | `SCSIINROM.DAT` | 内蔵SCSI起動用IPL ROM | 8,192 バイト | 任意（内蔵SCSIから起動する場合） |
 | `SCSIEXROM.DAT` | 外付けSCSIボード（CZ-6BS1相当）起動用IPL ROM | 8,192 バイト | 任意（外付けSCSIから起動する場合） |
@@ -225,7 +229,7 @@ The emulator requires original X68000 BIOS ROM files, obtained from a real machi
 |------|-------------|------|----------|
 | `IPLROM.DAT` | IPL ROM (Original–XVI) | 131,072 bytes | Yes |
 | `CGROM.DAT` | Character Generator ROM | 786,432 bytes | Yes |
-| `IPLROM30.DAT` | IPL ROM (X68030 mode) | 131,072 bytes | Optional |
+| `IPLROM30.DAT` | IPL ROM (used only for X68030 / 040turbo / 060turbo) | 131,072 bytes | Optional |
 | `ROM30.DAT` | X68030 ROM ($FC0000–$FDFFFF), paired with its matching `IPLROM30.DAT` | 131,072 bytes | Optional (set the path explicitly in the BIOS settings tab — not auto-detected; used only on X68030/060turbo, never on 040turbo) |
 | `SCSIINROM.DAT` | Internal SCSI boot IPL ROM | 8,192 bytes | Optional (booting from internal SCSI) |
 | `SCSIEXROM.DAT` | External SCSI board (CZ-6BS1) boot IPL ROM | 8,192 bytes | Optional (booting from external SCSI) |
