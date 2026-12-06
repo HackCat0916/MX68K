@@ -47,4 +47,23 @@ extern uint8_t g_opm_curreg;
  * シャドウとチップの同期を保つ。定義は m68000_bridge.c。 */
 void p479_opm_shadow_reset(void);
 
+/* P1190 (D-163): OPM レジスタ書込み列を XEiJ opmlog.dat 互換形式で出力する診断プローブ。
+ * コンパイル時に 1 でも、実行時は環境変数 MX68K_DEBUG_OPMLOG=1 のときだけ有効(既定 OFF)。
+ * m68000_bridge.c(薄いフック: 計数・時刻算出・PC/IPL 取得)から呼び、状態とファイル I/O は
+ * すべて EmulatorBridge.c 側に置く(状態の置き場所は1か所)。ゲストに対しては read-only。 */
+#define P1190_OPMLOG_ENABLE 1
+#if P1190_OPMLOG_ENABLE
+extern int      g_p1190_opmlog_on;     /* 環境変数で有効化されたか(フック側は分岐1回で抜ける) */
+extern uint64_t g_p1190_opmlog_ns0;    /* ログ開始時の g_mx68k_guest_ns(t_us の起点) */
+void p1190_opmlog_load_env(void);
+void p1190_opmlog_frame_begin(int frame, int clock_mhz, int32_t clk_num, int32_t clk_den);
+void p1190_opmlog_frame_gen(int frame, int audio_frames, double vsync_hz);
+void p1190_opmlog_shutdown(void);
+void p1190_opmlog_record(uint8_t reg, uint8_t data, uint32_t t_us, uint64_t gns_base,
+                         int32_t raw, uint32_t pc, uint8_t ipl, int32_t num, int32_t den);
+void p1190_opmlog_count_addr(void);         /* wr_addr(アドレスラッチ書込み数) */
+void p1190_opmlog_count_adpcm(void);        /* adpcm_w($E92000-$E92003 奇数側への書込み数) */
+void p1190_opmlog_count_raw_outside(void);  /* raw_outside(m68000_execute 外でのデータ書込み数) */
+#endif
+
 #endif /* OPM_SHADOW_H */

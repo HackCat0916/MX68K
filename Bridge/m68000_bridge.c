@@ -2225,6 +2225,9 @@ void p479_opm_shadow_reset(void) {
 #if P1134_PROBE_ENABLE
 static void p1134_opm_write_note(uint8_t reg, uint8_t val);   /* 本体は P602 ブロック直前 */
 #endif
+#if P1190_OPMLOG_ENABLE
+static void p1190_opmlog_note(uint8_t reg, uint8_t v);        /* 本体は m68000_current_icount() の直後 */
+#endif
 
 /* 実書込の前に trace_Memory_WriteB/W から無条件に呼ばれる。
  * ゲストに対しては read-only: 記録するのみで、val を変更することは無い。 */
@@ -2238,10 +2241,21 @@ static void p479_opm_shadow_note(uint32_t addr_raw, uint32_t val, int is_word) {
         a = addr_raw & 0x00FFFFFFu;
         v = (uint8_t)(val & 0xFF);
     }
+#if P1190_OPMLOG_ENABLE
+    /* P1190: ADPCM($E92000-$E92003)奇数側への書込み数(計数のみ、OPM 窓判定より前) */
+    if (g_p1190_opmlog_on && a >= 0xE92000u && a <= 0xE92003u && (a & 1)) p1190_opmlog_count_adpcm();
+#endif
     if (a < 0xE90000u || a > 0xE91FFFu) return;
     if ((a & 3) == 1) {
         g_opm_curreg = v;
+#if P1190_OPMLOG_ENABLE
+        if (g_p1190_opmlog_on) p1190_opmlog_count_addr();   /* P1190: wr_addr */
+#endif
     } else if ((a & 3) == 3) {
+#if P1190_OPMLOG_ENABLE
+        /* P1190: データ書込みの記録(読取りのみ、v は変更しない) */
+        if (g_p1190_opmlog_on) p1190_opmlog_note(g_opm_curreg, v);
+#endif
         g_opm_shadow[g_opm_curreg] = v;
         g_opm_written[g_opm_curreg] = 1;
         /* P485: KEYON (reg 0x08) — データの bit0-2 がチャンネルを選択し、bit3-6 が
@@ -2587,6 +2601,38 @@ int32_t m68000_current_icount(void)
     if (done < 0)                            return ICount;
     return s_p657_exec_icount_base - s_p657_exec_consumed - done;
 }
+
+#if P1190_OPMLOG_ENABLE
+/* P1190 (D-163): OPM データ書込み1件の時刻・PC・IPL を求めて EmulatorBridge.c へ渡す薄いフック。
+ * 時刻 t_us = (g_mx68k_guest_ns − ns0)/1000 + raw × clk_den / clk_num(整数µs、切捨て)。
+ *   g_mx68k_guest_ns はチャンク実行「後」にだけ加算されるので、チャンク内の位置は raw で補う。
+ *   raw = 現 m68000_execute() 呼出し内で消費済みのサイクル(s_p657_exec_consumed + 実行中サブチャンク分)。
+ *   s_p657_exec_consumed は execute 終了後も残値のため、m68000_current_icount() と同じく
+ *   s_p657_in_execute でガードし、外側では raw=0 として raw_outside に数える。
+ * ゲストに対しては read-only(値・タイミングを一切変えない)。 */
+extern uint64_t g_mx68k_guest_ns;   /* 定義は EmulatorBridge.c(P1139) */
+static void p1190_opmlog_note(uint8_t reg, uint8_t v)
+{
+    int32_t  raw = 0;
+    int32_t  num = s_p976_clk_num, den = s_p976_clk_den;
+    uint64_t gns = g_mx68k_guest_ns;
+    uint64_t raw_us = 0;
+    uint64_t t;
+    if (s_p657_in_execute) {
+        int32_t done = mx_cpu_cycles_done();
+        if (done < 0) done = 0;   /* Musashi/c68k とも実行外は -1 */
+        raw = s_p657_exec_consumed + done;
+    } else {
+        p1190_opmlog_count_raw_outside();
+    }
+    if (num > 0 && den > 0 && raw > 0) {
+        raw_us = ((uint64_t)raw * (uint64_t)den) / (uint64_t)num;
+    }
+    t = (gns >= g_p1190_opmlog_ns0 ? (gns - g_p1190_opmlog_ns0) / 1000u : 0u) + raw_us;
+    p1190_opmlog_record(reg, v, (uint32_t)t, gns, raw,
+                        mx_cpu_get_pc(), (uint8_t)((mx_cpu_get_sr() >> 8) & 7), num, den);
+}
+#endif
 
 #if P657_PROBE_ENABLE
 /* P657 測定2: GPIP 差し替えのヒット件数(分子)と、MFP窓 $E88000-$E8803F への

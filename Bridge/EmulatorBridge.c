@@ -8,6 +8,8 @@
 #include <stdatomic.h>
 #include <time.h>   /* P694: mx68k_get_rtc_status() の localtime_r()/time() */
 #include <errno.h>  /* P805: MX68K_DEBUG_CLOCK_SLICE の strtol() 範囲外判定 */
+#include <fcntl.h>  /* P1190: opmlog の open(O_CREAT|O_EXCL)(既存ファイルを上書きしない) */
+#include <unistd.h> /* P1190: open 失敗以外の後始末用 close() */
 /* P633: P490 の CoreMIDI 直参照(packetList の extern 宣言と付け替え)は、
  * CoreMIDI 連携層の Bridge/midi_coremidi.c への移設にともない削除した。
  * このファイルはもう CoreMIDI の型を必要としない。 */
@@ -1712,6 +1714,205 @@ static void p1102_load_dma0_pace(void) {
     }
 }
 
+/* P465-C (D-6): 音声生成量の DDA 端数アキュムレータ。P1191 でフレーム開始時に覗けるよう
+ * mx68k_run_frame() 内の関数内 static からファイルスコープへ移した(名前・初期値・更新式・
+ * 更新回数は従来と同一。書込みはフレーム末尾の1か所のみ)。 */
+static double s_p465_audio_frame_accum = 0.0;
+
+/* P1191 (D-163): OPM(fmgen)のライン単位の分割生成(増分充填)。
+ * fmgen はレジスタ変更を次の Mix 冒頭の Prepare() で適用するため、フレーム末尾で1回だけ
+ * OPM_Update するとフレーム内の最後の書込みしか鳴らない。ON のときは各ライン末尾
+ * (OPM_Timer の直後)でそのラインの終わりに当たるサンプル位置 ((vl+1)*N)/vline_total まで
+ * 部分生成し、フレーム末尾で残りを埋める(px68k本家の毎ライン DSound_Send0 と同じ構造)。
+ * 段階③: 既定 ON(未設定・"1" で ON)、MX68K_DEBUG_OPM_SUBFRAME=0 でオプトアウト(従来の
+ * フレーム一括生成)、それ以外の値は既定どおり ON+(rejected)。
+ * 書込み・読取りはすべてエミュレーションスレッド(mx68k_init / mx68k_run_frame)。 */
+#define P1191_STAGE 3
+static int      s_p1191_on = 0;
+static int      s_p1191_env_explicit = 0;   /* 環境変数が設定されている(stderr にも出す) */
+static int16_t  s_p1191_opm_buf[AUDIO_FRAMES_MAX * 2];
+static int32_t  s_p1191_n    = 0;           /* フレーム開始時に予測した N(audio_frames) */
+static int32_t  s_p1191_done = 0;           /* 当フレームで充填済みのサンプル数 */
+static int32_t  s_p1191_vlt  = 1;           /* 当フレームの vline_total_val */
+static int32_t  s_p1191_frame_fills = 0;    /* 当フレームの部分充填の Mix 呼出し数 */
+static int      s_p1191_timing = 0;         /* 当フレームを計時するか(STAT フレームのみ) */
+static int64_t  s_p1191_frame_ns = 0;       /* 当フレームの OPM 生成のホスト時間(ns) */
+/* [P1191-SUBFRAME] STAT の 300 フレーム窓の集計(出力後にリセット) */
+static uint32_t           s_p1191_st_frames = 0;
+static unsigned long long s_p1191_st_fills = 0;
+static int32_t            s_p1191_st_fills_min = INT32_MAX;
+static int32_t            s_p1191_st_fills_max = 0;
+static unsigned long long s_p1191_st_zero_skip = 0;
+static uint32_t           s_p1191_st_rem_nonzero = 0;
+static int32_t            s_p1191_st_rem_max = 0;
+static uint32_t           s_p1191_st_overrun = 0;
+static uint32_t           s_p1191_st_npred_mismatch = 0;
+static int32_t            s_p1191_st_vlt_min = INT32_MAX;
+static int32_t            s_p1191_st_vlt_max = 0;
+static int32_t            s_p1191_st_n_min = INT32_MAX;
+static int32_t            s_p1191_st_n_max = 0;
+static uint32_t           s_p1191_st_timed = 0;
+static unsigned long long s_p1191_st_us_sum = 0;
+static unsigned long long s_p1191_st_us_max = 0;
+
+static int64_t p1191_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+/* [P1191-SUBFRAME] 行を debug_log へ出す。環境変数が明示設定されているときは stderr にも出す
+ * (debug_log が有効なら debug_log 自身が stderr へ出すので、二重にならないよう無効時のみ)。 */
+static void p1191_emit(const char *fmt, ...) {
+    char buf[640];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    debug_log("%s", buf);
+    if (s_p1191_env_explicit &&
+        !atomic_load_explicit(&s_debug_log_enabled, memory_order_relaxed)) {
+        fputs(buf, stderr);
+        fflush(stderr);
+    }
+}
+
+/* P1191: 環境変数 MX68K_DEBUG_OPM_SUBFRAME を読む(mx68k_init() から呼ぶ。実行中は変えない)。 */
+static void p1191_load_subframe(void) {
+    const char *env = getenv("MX68K_DEBUG_OPM_SUBFRAME");
+    int rejected = 0;
+    s_p1191_done = 0;
+    s_p1191_n = 0;
+    if (env == NULL || env[0] == '\0') {
+        s_p1191_on = 1;                 /* 段階③: 未設定は既定 ON(cfg 行は src=default) */
+        s_p1191_env_explicit = 0;
+    } else {
+        s_p1191_env_explicit = 1;
+        if (strcmp(env, "1") == 0) {
+            s_p1191_on = 1;
+        } else if (strcmp(env, "0") == 0) {
+            s_p1191_on = 0;             /* オプトアウト: 従来のフレーム一括生成 */
+        } else {
+            /* 段階③: 不正値は既定どおり ON とし、cfg 行は src=env で生値を出して (rejected) を付ける */
+            s_p1191_on = 1;
+            rejected = 1;
+        }
+    }
+    p1191_emit("[P1191-SUBFRAME] cfg on=%d src=%s raw=\"%s\"%s stage=%d\n",
+               s_p1191_on, s_p1191_env_explicit ? "env" : "default",
+               s_p1191_env_explicit ? env : "(unset)",
+               rejected ? " (rejected)" : "", P1191_STAGE);
+}
+
+/* P1191: フレーム開始時の準備(vline_total_val 確定直後に毎フレーム呼ぶ)。
+ * ON なら N を予測する: アキュムレータは書き換えず、フレーム末尾と同じ浮動小数点式・
+ * 同じクランプで計算する(末尾の確定値と食い違えば npred_mismatch)。 */
+static void p1191_frame_begin(int32_t vline_total_val) {
+    s_p1191_timing = ((g_mx68k_frame_num % 300) == 0);
+    s_p1191_frame_ns = 0;
+    s_p1191_frame_fills = 0;
+    if (vline_total_val < s_p1191_st_vlt_min) s_p1191_st_vlt_min = vline_total_val;
+    if (vline_total_val > s_p1191_st_vlt_max) s_p1191_st_vlt_max = vline_total_val;
+    if (!s_p1191_on) return;
+    double vhz = mx68k_get_vsync_hz();
+    double acc = s_p465_audio_frame_accum + (double)g_audio_sample_rate_hz / vhz;
+    int n_pred = (int)acc;
+    if (n_pred > AUDIO_FRAMES_MAX) n_pred = AUDIO_FRAMES_MAX;
+    if (n_pred < 1) n_pred = 1;
+    memset(s_p1191_opm_buf, 0, (size_t)n_pred * 2 * sizeof(int16_t));
+    s_p1191_done = 0;
+    s_p1191_n    = n_pred;
+    s_p1191_vlt  = (vline_total_val > 0) ? vline_total_val : 1;
+}
+
+/* P1191: ライン末尾(OPM_Timer の直後)での部分充填。ON 時のみ呼ぶ。
+ * done+len ≤ N なので、pbsp/pbep をフレーム全体にした区間呼出しで折返しは起きない。 */
+static void p1191_line_fill(int vl) {
+    int32_t t = (int32_t)(((int64_t)(vl + 1) * s_p1191_n) / s_p1191_vlt);
+    if (t > s_p1191_n) { t = s_p1191_n; s_p1191_st_overrun++; }
+    int32_t len = t - s_p1191_done;
+    if (len > 0) {
+        int64_t t0 = s_p1191_timing ? p1191_now_ns() : 0;
+        OPM_Update(s_p1191_opm_buf + 2 * s_p1191_done, len,
+                   s_p1191_opm_buf, s_p1191_opm_buf + 2 * s_p1191_n);
+        if (s_p1191_timing) s_p1191_frame_ns += p1191_now_ns() - t0;
+        s_p1191_done = t;
+        s_p1191_frame_fills++;
+        s_p1191_st_fills++;
+    } else {
+        s_p1191_st_zero_skip++;
+    }
+}
+
+/* P1191: フレーム末尾。ON 時のみ呼ぶ。確定値 audio_frames まで残りを充填して dst へ写す。 */
+static void p1191_frame_end_fill(int16_t *dst, int32_t audio_frames) {
+    if (audio_frames != s_p1191_n) {
+        s_p1191_st_npred_mismatch++;
+        if (audio_frames > s_p1191_n) {   /* 不足分(開始時に 0 にしていない領域)を 0 にする */
+            memset(s_p1191_opm_buf + 2 * s_p1191_n, 0,
+                   (size_t)(audio_frames - s_p1191_n) * 2 * sizeof(int16_t));
+        }
+    }
+    int32_t done = s_p1191_done;
+    if (done > audio_frames) done = audio_frames;   /* 先頭 audio_frames サンプルだけ使う */
+    int32_t rem = audio_frames - done;
+    if (rem > 0) {
+        int64_t t0 = s_p1191_timing ? p1191_now_ns() : 0;
+        OPM_Update(s_p1191_opm_buf + 2 * done, rem,
+                   s_p1191_opm_buf, s_p1191_opm_buf + 2 * audio_frames);
+        if (s_p1191_timing) s_p1191_frame_ns += p1191_now_ns() - t0;
+        s_p1191_st_rem_nonzero++;
+        if (rem > s_p1191_st_rem_max) s_p1191_st_rem_max = rem;
+    }
+    memcpy(dst, s_p1191_opm_buf, (size_t)audio_frames * 2 * sizeof(int16_t));
+}
+
+/* P1191: フレームごとの集計と、300 フレームごとの [P1191-SUBFRAME] STAT 行(ON/OFF とも)。
+ * 音声データには触れない。opm_us_avg/max は計時したフレーム(timed)の平均/最大。 */
+static void p1191_frame_stat(int32_t audio_frames) {
+    s_p1191_st_frames++;
+    if (s_p1191_frame_fills < s_p1191_st_fills_min) s_p1191_st_fills_min = s_p1191_frame_fills;
+    if (s_p1191_frame_fills > s_p1191_st_fills_max) s_p1191_st_fills_max = s_p1191_frame_fills;
+    if (audio_frames < s_p1191_st_n_min) s_p1191_st_n_min = audio_frames;
+    if (audio_frames > s_p1191_st_n_max) s_p1191_st_n_max = audio_frames;
+    if (s_p1191_timing) {
+        unsigned long long us = (s_p1191_frame_ns > 0)
+                              ? (unsigned long long)(s_p1191_frame_ns / 1000) : 0ULL;
+        s_p1191_st_timed++;
+        s_p1191_st_us_sum += us;
+        if (us > s_p1191_st_us_max) s_p1191_st_us_max = us;
+    }
+    if ((g_mx68k_frame_num % 300) != 0) return;
+    p1191_emit("[P1191-SUBFRAME] f=%d on=%d frames=%u fills=%llu fills_min=%d fills_max=%d "
+               "zero_skip=%llu rem_nonzero=%u rem_max=%d overrun=%u npred_mismatch=%u "
+               "vlt_min=%d vlt_max=%d n_min=%d n_max=%d timed=%u opm_us_avg=%llu opm_us_max=%llu\n",
+               g_mx68k_frame_num, s_p1191_on, s_p1191_st_frames, s_p1191_st_fills,
+               (s_p1191_st_frames > 0) ? s_p1191_st_fills_min : 0, s_p1191_st_fills_max,
+               s_p1191_st_zero_skip, s_p1191_st_rem_nonzero, s_p1191_st_rem_max,
+               s_p1191_st_overrun, s_p1191_st_npred_mismatch,
+               (s_p1191_st_vlt_min == INT32_MAX) ? 0 : s_p1191_st_vlt_min, s_p1191_st_vlt_max,
+               (s_p1191_st_n_min == INT32_MAX) ? 0 : s_p1191_st_n_min, s_p1191_st_n_max,
+               s_p1191_st_timed,
+               (s_p1191_st_timed > 0) ? (s_p1191_st_us_sum / s_p1191_st_timed) : 0ULL,
+               s_p1191_st_us_max);
+    s_p1191_st_frames = 0;
+    s_p1191_st_fills = 0;
+    s_p1191_st_fills_min = INT32_MAX;
+    s_p1191_st_fills_max = 0;
+    s_p1191_st_zero_skip = 0;
+    s_p1191_st_rem_nonzero = 0;
+    s_p1191_st_rem_max = 0;
+    s_p1191_st_overrun = 0;
+    s_p1191_st_npred_mismatch = 0;
+    s_p1191_st_vlt_min = INT32_MAX;
+    s_p1191_st_vlt_max = 0;
+    s_p1191_st_n_min = INT32_MAX;
+    s_p1191_st_n_max = 0;
+    s_p1191_st_timed = 0;
+    s_p1191_st_us_sum = 0;
+    s_p1191_st_us_max = 0;
+}
+
 // ---- init / shutdown(初期化 / 終了) ----
 int mx68k_init(void) {
     /* P753: ここにあった debug_log_init() の単独呼出しは削除した。次行の
@@ -1730,6 +1931,14 @@ int mx68k_init(void) {
 
     /* P1102: DMAC ch0 の呼出しペース(既定 line = 現行どおり走査線ごと)。 */
     p1102_load_dma0_pace();
+
+    /* P1191 (D-163): OPM のライン単位の分割生成(段階③: 既定 ON、MX68K_DEBUG_OPM_SUBFRAME=0 でオプトアウト)。 */
+    p1191_load_subframe();
+
+#if P1190_OPMLOG_ENABLE
+    /* P1190 (D-163): OPM 書込みログ(既定 OFF、MX68K_DEBUG_OPMLOG=1 で有効)。 */
+    p1190_opmlog_load_env();
+#endif
 
     /* P996: DMA ストール負債の初期化(mx68k_reset_hard でも 0 に戻す) */
     m68000_dma_stall_reset();
@@ -2140,6 +2349,9 @@ void mx68k_shutdown(void) {
         return;
     }
     s_p53_shutdown_done = 1;
+#endif
+#if P1190_OPMLOG_ENABLE
+    p1190_opmlog_shutdown();   /* P1190: 終了時 STAT・終端レコード・fclose(未使用時は何もしない) */
 #endif
     mx68k_floppyu_fdcpt_shutdown();  /* P1054: 開いている観測窓を閉じ、[P1054-E5P] 累積要約を出す(未使用時はログ0行) */
     mx68k_floppyu_vslice_shutdown(); /* P1004: スライススレッドを通信層より先に止める(冪等、OFF 時はログ0行) */
@@ -4151,6 +4363,337 @@ static void p1102_dma0_exec(int vl) {
     if (mtc_pre > DMA[0].MTC) s_p1102_moved += (unsigned long long)(mtc_pre - DMA[0].MTC);
 }
 
+#if P1190_OPMLOG_ENABLE
+/* ==========================================================================
+ * P1190 (D-163): OPM レジスタ書込み列を XEiJ opmlog.dat 互換形式で出力する診断プローブ。
+ * 環境変数 MX68K_DEBUG_OPMLOG=1 のときだけ有効(既定 OFF、debugLog とは独立)。
+ *
+ * 出力先: mx68k_support_dir() 配下の opmlog_mx_YYYYMMDD-HHMMSS.dat / .csv(衝突時は -1,-2 …)。
+ *   .dat: XEiJ OPMLog.java と同形式。8バイト/レコード = int32 ビッグエンディアン ×2
+ *         (経過µs、reg<<8|data)。先頭 264 件は開始時ダンプ(0x00-0xFF 昇順、$08 は飛ばし、
+ *         $19 は AMD(i=0)/PMD(i=1) の2件を i<<7|値 で、最後に KON 8件 0x08<<8|(mask<<3|ch))。
+ *         終端は (経過µs, -1)。CSMKON(0x10000)は出さない。
+ *   .csv: 開始行・列名・W 行(データ書込みごと)・G 行(フレームごと、OPM_Update 直前)・
+ *         # STAT 行(300フレームごと+終了時)・# CLOCK 行(クロック変更時)。
+ * 時刻はゲスト時間(ホスト時刻は使わない)。状態とファイル I/O はすべてここに置き、
+ * m68000_bridge.c の p1190_opmlog_note() は値を渡すだけ。ゲストに対しては read-only。
+ * 使う API は POSIX/C 標準のみ(iOS ターゲットも同じソースをコンパイルする)。
+ * ★制限: t_us は uint32 で持ち、.dat には XEiJ 形式どおり int32 で書くため、記録開始から
+ *   約35.8分(2^31 µs)を超えると .dat の時刻が負になる(CSV の t_us は uint32 のまま約71.6分まで)。
+ *   本プローブはスタートデモ等の短い区間の採取用なので修正はしない。
+ * ========================================================================== */
+#define P1190_OPMLOG_MAX_REC        1000000u                  /* .dat の上限(8MB) */
+#define P1190_OPMLOG_MAX_CSV_BYTES  (128ull * 1024ull * 1024ull)   /* .csv の上限(W 行だけ止める) */
+#define P1190_OPMLOG_STAT_PERIOD    300                       /* STAT と fflush の周期[フレーム] */
+#define P1190_G_DT_LO               16250u                    /* 1e6/61.46 − 20 */
+#define P1190_G_DT_HI               18051u                    /* 1e6/55.46 + 20 */
+#define P1190_G_EARLY               5                         /* 最初の5本の G 行の間隔は別集計 */
+
+int      g_p1190_opmlog_on  = 0;
+uint64_t g_p1190_opmlog_ns0 = 0;
+
+static pthread_mutex_t s_p1190_mtx = PTHREAD_MUTEX_INITIALIZER;   /* shutdown(別スレッド)との排他 */
+static int      s_p1190_started = 0;
+static FILE    *s_p1190_dat = NULL;
+static FILE    *s_p1190_csv = NULL;
+static char     s_p1190_stem[1100];
+/* 計数(STAT) */
+static unsigned long long s_p1190_frames, s_p1190_wr_addr, s_p1190_wr_data, s_p1190_rec, s_p1190_dropped;
+static unsigned long long s_p1190_nonmono, s_p1190_clk_unset, s_p1190_csm_set, s_p1190_raw_outside;
+static unsigned long long s_p1190_w_out_of_frame, s_p1190_g_dt_oor, s_p1190_adpcm_w, s_p1190_csv_bytes;
+static int      s_p1190_capped = 0, s_p1190_csv_capped = 0;
+static uint64_t s_p1190_raw_us_max = 0;
+static uint32_t s_p1190_last_t_us = 0;
+/* フレーム境界 */
+static int      s_p1190_cur_frame = 0;
+static uint32_t s_p1190_t_fs = 0;
+static uint32_t s_p1190_w_max_in_frame = 0;
+static uint32_t s_p1190_wr_in_frame = 0;
+/* G 行間隔 */
+static unsigned long long s_p1190_g_count = 0;
+static uint32_t s_p1190_last_t_g = 0;
+static long long s_p1190_g_dt_min = -1, s_p1190_g_dt_max = -1;
+static long long s_p1190_g_dt_early_min = -1, s_p1190_g_dt_early_max = -1;
+/* クロック(# CLOCK 行と raw_us_limit 用) */
+static int      s_p1190_clock_mhz = 0;
+static int32_t  s_p1190_num = 0, s_p1190_den = 1;
+
+void p1190_opmlog_count_addr(void)        { s_p1190_wr_addr++; }
+void p1190_opmlog_count_adpcm(void)       { s_p1190_adpcm_w++; }
+void p1190_opmlog_count_raw_outside(void) { s_p1190_raw_outside++; }
+
+/* mx68k_init() から1回呼ぶ(p808_load_overshoot_fix 等と同じ流儀)。"1" 以外・未設定は無効。 */
+void p1190_opmlog_load_env(void) {
+    const char *env = getenv("MX68K_DEBUG_OPMLOG");
+    if (s_p1190_started) return;   /* 再 init でも記録中のファイルは触らない */
+    g_p1190_opmlog_on = (env && strcmp(env, "1") == 0) ? 1 : 0;
+}
+
+/* .csv へ書き、書いたバイト数を csv_bytes に加える */
+static void p1190_csv_printf(const char *fmt, ...) {
+    va_list ap;
+    int n;
+    if (!s_p1190_csv) return;
+    va_start(ap, fmt);
+    n = vfprintf(s_p1190_csv, fmt, ap);
+    va_end(ap);
+    if (n > 0) s_p1190_csv_bytes += (unsigned long long)n;
+}
+
+/* .dat へ 1 レコード(int32 BE ×2) */
+static void p1190_dat_put(int32_t t, int32_t v) {
+    uint8_t b[8];
+    b[0] = (uint8_t)((uint32_t)t >> 24); b[1] = (uint8_t)((uint32_t)t >> 16);
+    b[2] = (uint8_t)((uint32_t)t >> 8);  b[3] = (uint8_t)(uint32_t)t;
+    b[4] = (uint8_t)((uint32_t)v >> 24); b[5] = (uint8_t)((uint32_t)v >> 16);
+    b[6] = (uint8_t)((uint32_t)v >> 8);  b[7] = (uint8_t)(uint32_t)v;
+    if (s_p1190_dat) fwrite(b, 1, sizeof(b), s_p1190_dat);
+}
+
+/* 開始ダンプ以外のデータレコード。上限到達で終端を書き、以後は dropped のみ */
+static void p1190_dat_record(uint32_t t_us, int32_t v) {
+    if (s_p1190_capped) { s_p1190_dropped++; return; }
+    if (s_p1190_rec >= P1190_OPMLOG_MAX_REC) {
+        p1190_dat_put((int32_t)t_us, -1);
+        s_p1190_capped = 1;
+        s_p1190_dropped++;
+        return;
+    }
+    p1190_dat_put((int32_t)t_us, v);
+    s_p1190_rec++;
+}
+
+static void p1190_write_stat_locked(const char *when) {
+    long long limit = (s_p1190_num > 0 && s_p1190_den > 0)
+        ? ((long long)s_p805_clock_slice * s_p1190_den) / s_p1190_num : -1;
+    p1190_csv_printf("# STAT when=%s frames=%llu wr_addr=%llu wr_data=%llu rec=%llu dropped=%llu capped=%d "
+                     "nonmono=%llu clk_unset=%llu csm_set=%llu clock_mhz=%d raw_outside=%llu "
+                     "raw_us_max=%llu raw_us_limit=%lld w_out_of_frame=%llu g_dt_min=%lld g_dt_max=%lld "
+                     "g_dt_oor=%llu g_dt_early_min=%lld g_dt_early_max=%lld adpcm_w=%llu csv_bytes=%llu\n",
+                     when, s_p1190_frames, s_p1190_wr_addr, s_p1190_wr_data, s_p1190_rec, s_p1190_dropped,
+                     s_p1190_capped, s_p1190_nonmono, s_p1190_clk_unset, s_p1190_csm_set, s_p1190_clock_mhz,
+                     s_p1190_raw_outside, (unsigned long long)s_p1190_raw_us_max, limit,
+                     s_p1190_w_out_of_frame, s_p1190_g_dt_min, s_p1190_g_dt_max, s_p1190_g_dt_oor,
+                     s_p1190_g_dt_early_min, s_p1190_g_dt_early_max, s_p1190_adpcm_w, s_p1190_csv_bytes);
+}
+
+/* P1190(Code Review M-i2): 記録開始ごとに STAT の全項目・時刻の前回値・フレーム境界の状態を0へ戻す。
+ * shutdown 後に mx68k_init() が再び呼ばれて新しいファイルを開く場合に、前回の値を持ち越さないため。
+ * frame_begin の初回分岐(ファイルを開く前)から、mutex を持った状態で呼ぶ。
+ * wr_addr/adpcm_w/raw_outside もここで0に戻す(最初のフレーム開始より前には CPU が走らないので失う計数は無い)。 */
+static void p1190_reset_state_locked(void) {
+    s_p1190_frames = s_p1190_wr_addr = s_p1190_wr_data = s_p1190_rec = s_p1190_dropped = 0;
+    s_p1190_nonmono = s_p1190_clk_unset = s_p1190_csm_set = s_p1190_raw_outside = 0;
+    s_p1190_w_out_of_frame = s_p1190_g_dt_oor = s_p1190_adpcm_w = s_p1190_csv_bytes = 0;
+    s_p1190_capped = 0;
+    s_p1190_csv_capped = 0;
+    s_p1190_raw_us_max = 0;
+    s_p1190_last_t_us = 0;
+    s_p1190_cur_frame = 0;
+    s_p1190_t_fs = 0;
+    s_p1190_w_max_in_frame = 0;
+    s_p1190_wr_in_frame = 0;
+    s_p1190_g_count = 0;
+    s_p1190_last_t_g = 0;
+    s_p1190_g_dt_min = s_p1190_g_dt_max = -1;
+    s_p1190_g_dt_early_min = s_p1190_g_dt_early_max = -1;
+    s_p1190_clock_mhz = 0;
+    s_p1190_num = 0;
+    s_p1190_den = 1;
+    g_p1190_opmlog_ns0 = 0;
+}
+
+/* 既存ファイルを上書きしない(O_CREAT|O_EXCL)。.dat/.csv が両方新規になる語幹を探す */
+static int p1190_open_files(void) {
+    const char *dir = mx68k_support_dir();
+    char stamp[32], path_dat[1200], path_csv[1200];
+    time_t now = time(NULL);
+    struct tm lt;
+    int k;
+    if (!dir[0]) return 0;
+    /* P1190(Code Review M-i1): 出力先の作成は既存の ensure_app_support_dir() に任せる
+     * (中間の Library/Application Support も順に作る。iOS では親が無いと単段 mkdir が
+     * ENOENT になるため)。この関数は戻り値を返さず、作成に失敗しても何もしない——
+     * その場合は直後の open() が失敗し、呼出し元が debug_log/stderr に1行出して
+     * ログを無効化したままエミュレーションを続行する。 */
+    ensure_app_support_dir();
+    localtime_r(&now, &lt);
+    strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &lt);
+    for (k = 0; k < 100; k++) {
+        int fd_dat, fd_csv;
+        if (k == 0) snprintf(s_p1190_stem, sizeof(s_p1190_stem), "%s/opmlog_mx_%s", dir, stamp);
+        else        snprintf(s_p1190_stem, sizeof(s_p1190_stem), "%s/opmlog_mx_%s-%d", dir, stamp, k);
+        snprintf(path_dat, sizeof(path_dat), "%s.dat", s_p1190_stem);
+        snprintf(path_csv, sizeof(path_csv), "%s.csv", s_p1190_stem);
+        fd_dat = open(path_dat, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd_dat < 0) { if (errno == EEXIST) continue; return 0; }
+        fd_csv = open(path_csv, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd_csv < 0) {
+            int e = errno;
+            close(fd_dat);
+            unlink(path_dat);   /* いま作った空ファイルだけを消す */
+            if (e == EEXIST) continue;
+            return 0;
+        }
+        s_p1190_dat = fdopen(fd_dat, "wb");
+        s_p1190_csv = fdopen(fd_csv, "w");
+        if (!s_p1190_dat || !s_p1190_csv) {
+            if (s_p1190_dat) fclose(s_p1190_dat); else close(fd_dat);
+            if (s_p1190_csv) fclose(s_p1190_csv); else close(fd_csv);
+            s_p1190_dat = NULL; s_p1190_csv = NULL;
+            return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* フレーム開始(mx68k_run_frame のクロック反映後)。最初の呼出しでファイルを開き開始ダンプを書く */
+void p1190_opmlog_frame_begin(int frame, int clock_mhz, int32_t clk_num, int32_t clk_den) {
+    pthread_mutex_lock(&s_p1190_mtx);
+    if (!g_p1190_opmlog_on) { pthread_mutex_unlock(&s_p1190_mtx); return; }
+    if (!s_p1190_started) {
+        char host[40];
+        time_t now = time(NULL);
+        struct tm lt;
+        int a, ch;
+        p1190_reset_state_locked();   /* P1190(M-i2): 再 init 後の記録でも前回の値を持ち越さない */
+        if (!p1190_open_files()) {
+            g_p1190_opmlog_on = 0;
+            debug_log("[P1190-OPMLOG] open failed dir=%s errno=%d -> disabled\n", mx68k_support_dir(), errno);
+            fprintf(stderr, "[P1190-OPMLOG] open failed dir=%s errno=%d -> disabled\n", mx68k_support_dir(), errno);
+            pthread_mutex_unlock(&s_p1190_mtx);
+            return;
+        }
+        g_p1190_opmlog_ns0 = g_mx68k_guest_ns;
+        s_p1190_clock_mhz = clock_mhz; s_p1190_num = clk_num; s_p1190_den = clk_den;
+        /* 開始ダンプ 264 件(t=0、XEiJ olgRecordStart と同順) */
+        for (a = 0x00; a <= 0xFF; a++) {
+            if (a == 0x08) continue;   /* KON は最後 */
+            if (a == 0x19) {
+                p1190_dat_put(0, (int32_t)(a << 8 | (0 << 7 | (g_opm_reg19_amd & 0x7F))));
+                p1190_dat_put(0, (int32_t)(a << 8 | (1 << 7 | (g_opm_reg19_pmd & 0x7F))));
+                s_p1190_rec += 2;
+            } else {
+                p1190_dat_put(0, (int32_t)(a << 8 | g_opm_shadow[a]));
+                s_p1190_rec++;
+            }
+        }
+        for (ch = 0; ch < 8; ch++) {
+            p1190_dat_put(0, (int32_t)(0x08 << 8 | ((g_opm_keyon[ch] & 0x0F) << 3 | ch)));
+            s_p1190_rec++;
+        }
+        localtime_r(&now, &lt);
+        strftime(host, sizeof(host), "%Y-%m-%dT%H:%M:%S%z", &lt);
+        p1190_csv_printf("# P1190-OPMLOG start host_time=%s frame=%d guest_ns0=%llu clock_mhz=%d clk_num=%d "
+                         "clk_den=%d vsync_hz=%.4f audio_rate=%d cpu_core=%s overshoot_fix=%d clock_slice=%d "
+                         "debuglog=%d max_rec=%u format=xeij-opmlog-v1\n",
+                         host, frame, (unsigned long long)g_p1190_opmlog_ns0, clock_mhz, (int)clk_num,
+                         (int)clk_den, mx68k_get_vsync_hz(), g_audio_sample_rate_hz,
+                         m68000_cpu_backend_is_musashi() ? "musashi" : "c68k", (int)s_p808_overshoot_fix,
+                         (int)s_p805_clock_slice, mx68k_get_debug_log_enabled(), (unsigned)P1190_OPMLOG_MAX_REC);
+        p1190_csv_printf("kind,frame,t_us,reg,data,pc,ipl,gns_base,raw,num,den\n");
+        p1190_csv_printf("# G: kind,frame,t_us,audio_frames,vsync_hz,wr_in_frame\n");
+        debug_log("[P1190-OPMLOG] start path=%s.{dat,csv} frame=%d guest_ns0=%llu clock_mhz=%d clk_num=%d clk_den=%d\n",
+                  s_p1190_stem, frame, (unsigned long long)g_p1190_opmlog_ns0, clock_mhz, (int)clk_num, (int)clk_den);
+        s_p1190_started = 1;
+    } else if (clock_mhz != s_p1190_clock_mhz || clk_num != s_p1190_num || clk_den != s_p1190_den) {
+        s_p1190_clock_mhz = clock_mhz; s_p1190_num = clk_num; s_p1190_den = clk_den;
+        p1190_csv_printf("# CLOCK frame=%d clock_mhz=%d num=%d den=%d\n", frame, clock_mhz, (int)clk_num, (int)clk_den);
+    }
+    s_p1190_cur_frame = frame;
+    s_p1190_t_fs = (uint32_t)((g_mx68k_guest_ns - g_p1190_opmlog_ns0) / 1000u);   /* execute 外なので raw=0 */
+    s_p1190_w_max_in_frame = 0;
+    s_p1190_wr_in_frame = 0;
+    pthread_mutex_unlock(&s_p1190_mtx);
+}
+
+/* OPM データ書込み1件(m68000_bridge.c の p1190_opmlog_note から) */
+void p1190_opmlog_record(uint8_t reg, uint8_t data, uint32_t t_us, uint64_t gns_base,
+                         int32_t raw, uint32_t pc, uint8_t ipl, int32_t num, int32_t den) {
+    uint32_t t_calc = t_us;
+    pthread_mutex_lock(&s_p1190_mtx);
+    if (!s_p1190_started) { pthread_mutex_unlock(&s_p1190_mtx); return; }
+    s_p1190_wr_data++;
+    s_p1190_wr_in_frame++;
+    if (reg == 0x14 && (data & 0x80)) s_p1190_csm_set++;
+    if (num > 0 && den > 0) {
+        uint64_t raw_us = (raw > 0) ? ((uint64_t)raw * (uint64_t)den) / (uint64_t)num : 0;
+        if (raw_us > s_p1190_raw_us_max) s_p1190_raw_us_max = raw_us;
+    } else {
+        s_p1190_clk_unset++;
+    }
+    /* フレーム範囲の検算は換算値(単調化前)で行う。下側はここ、上側は G 行で判定 */
+    if (t_calc < s_p1190_t_fs) s_p1190_w_out_of_frame++;
+    if (s_p1190_wr_in_frame == 1 || t_calc > s_p1190_w_max_in_frame) s_p1190_w_max_in_frame = t_calc;
+    /* 単調化(逆行したら直前の時刻へ寄せる) */
+    if (t_us < s_p1190_last_t_us) { t_us = s_p1190_last_t_us; s_p1190_nonmono++; }
+    s_p1190_last_t_us = t_us;
+    p1190_dat_record(t_us, (int32_t)((uint32_t)reg << 8 | data));
+    if (!s_p1190_csv_capped) {
+        p1190_csv_printf("W,%d,%u,%02X,%02X,%06X,%u,%llu,%d,%d,%d\n",
+                         s_p1190_cur_frame, (unsigned)t_us, (unsigned)reg, (unsigned)data,
+                         (unsigned)(pc & 0xFFFFFFu), (unsigned)ipl, (unsigned long long)gns_base,
+                         (int)raw, (int)num, (int)den);
+        if (s_p1190_csv_bytes >= P1190_OPMLOG_MAX_CSV_BYTES) {
+            s_p1190_csv_capped = 1;
+            p1190_csv_printf("# CSV-CAPPED frame=%d csv_bytes=%llu (W 行のみ停止、.dat・G・STAT は継続)\n",
+                             s_p1190_cur_frame, s_p1190_csv_bytes);
+        }
+    }
+    pthread_mutex_unlock(&s_p1190_mtx);
+}
+
+/* G 行(OPM_Update 直前、フレームごと)。300 フレームごとに STAT と fflush */
+void p1190_opmlog_frame_gen(int frame, int audio_frames, double vsync_hz) {
+    uint32_t t_g;
+    pthread_mutex_lock(&s_p1190_mtx);
+    if (!s_p1190_started) { pthread_mutex_unlock(&s_p1190_mtx); return; }
+    t_g = (uint32_t)((g_mx68k_guest_ns - g_p1190_opmlog_ns0) / 1000u);   /* execute 外なので raw=0 */
+    s_p1190_frames++;
+    if (s_p1190_wr_in_frame > 0 && s_p1190_w_max_in_frame > t_g) s_p1190_w_out_of_frame++;
+    if (s_p1190_g_count >= 1) {
+        long long dt = (long long)t_g - (long long)s_p1190_last_t_g;
+        if (s_p1190_g_count + 1 <= P1190_G_EARLY) {   /* 2〜5 本目までの間隔: 報告のみ */
+            if (s_p1190_g_dt_early_min < 0 || dt < s_p1190_g_dt_early_min) s_p1190_g_dt_early_min = dt;
+            if (s_p1190_g_dt_early_max < 0 || dt > s_p1190_g_dt_early_max) s_p1190_g_dt_early_max = dt;
+        } else {                                       /* 6 本目以降: 判定対象 */
+            if (s_p1190_g_dt_min < 0 || dt < s_p1190_g_dt_min) s_p1190_g_dt_min = dt;
+            if (s_p1190_g_dt_max < 0 || dt > s_p1190_g_dt_max) s_p1190_g_dt_max = dt;
+            if (dt < (long long)P1190_G_DT_LO || dt > (long long)P1190_G_DT_HI) s_p1190_g_dt_oor++;
+        }
+    }
+    s_p1190_g_count++;
+    s_p1190_last_t_g = t_g;
+    p1190_csv_printf("G,%d,%u,%d,%.4f,%u\n", frame, (unsigned)t_g, audio_frames, vsync_hz,
+                     (unsigned)s_p1190_wr_in_frame);
+    if (s_p1190_frames % P1190_OPMLOG_STAT_PERIOD == 0) {
+        p1190_write_stat_locked("periodic");
+        if (s_p1190_dat) fflush(s_p1190_dat);
+        if (s_p1190_csv) fflush(s_p1190_csv);
+    }
+    pthread_mutex_unlock(&s_p1190_mtx);
+}
+
+/* mx68k_shutdown() から。終了時 STAT、終端レコード (t,-1)、fclose */
+void p1190_opmlog_shutdown(void) {
+    pthread_mutex_lock(&s_p1190_mtx);
+    if (s_p1190_started) {
+        uint32_t t_end = (uint32_t)((g_mx68k_guest_ns - g_p1190_opmlog_ns0) / 1000u);
+        if (t_end < s_p1190_last_t_us) t_end = s_p1190_last_t_us;
+        p1190_write_stat_locked("shutdown");
+        if (!s_p1190_capped) p1190_dat_put((int32_t)t_end, -1);
+        if (s_p1190_dat) fclose(s_p1190_dat);
+        if (s_p1190_csv) fclose(s_p1190_csv);
+        s_p1190_dat = NULL;
+        s_p1190_csv = NULL;
+        s_p1190_started = 0;
+    }
+    g_p1190_opmlog_on = 0;
+    pthread_mutex_unlock(&s_p1190_mtx);
+}
+#endif /* P1190_OPMLOG_ENABLE */
+
 void mx68k_run_frame(void) {
     p918_test_reset_maybe_arm();
     if (consume_pending_ops()) return;
@@ -4541,6 +5084,8 @@ void mx68k_run_frame(void) {
      * の意味は変えない。 */
     int32_t vline_total_val = (crtc_vline_total > 0) ? crtc_vline_total + 1
                             : ((VLINE_TOTAL > 0) ? (int32_t)VLINE_TOTAL + 1 : 568);
+    /* P1191 (D-163): OPM 分割生成のフレーム準備(N の予測・バッファ初期化。OFF 時は統計のみ) */
+    p1191_frame_begin(vline_total_val);
 
 #if P1134_PROBE_ENABLE
     /* P1134 (D-135): [P1134-ENV] 初回 + 入力(CRTC R00-R08・R20・HRL・MFP VR/TACR・クロック)の
@@ -4589,6 +5134,10 @@ void mx68k_run_frame(void) {
         }
     }
     p1134_frame_begin(g_p641_frame_clocks_10m);   /* P1134 [P1134-TBASE]: Σフレーム予算(名目10MHz) */
+#endif
+#if P1190_OPMLOG_ENABLE
+    /* P1190 (D-163): OPM 書込みログのフレーム開始(初回はファイル作成と開始ダンプ)。既定 OFF */
+    if (g_p1190_opmlog_on) p1190_opmlog_frame_begin(frame_num, g_clock_mhz, clk_num, clk_den);
 #endif
 
     /* P26-DIAG: IPL範囲でのPC固着を診断（frame 0〜5のみ） */
@@ -5310,6 +5859,8 @@ void mx68k_run_frame(void) {
 #if P1134_PROBE_ENABLE
             p1134_opm_timer_note(p1134_st_pre, OPM_Read(0), p1134_iprb_pre, line_usedclk);
 #endif
+            /* P1191 (D-163): このラインの終わりまで OPM を部分生成(OPM_Timer より後に置くこと) */
+            if (s_p1191_on) p1191_line_fill(vl);
             ADPCM_PreUpdate((uint32_t)line_usedclk);
             /* P488: MIDI ボードのタイマー更新 + 送出キューのフラッシュ。
              * 呼出位置は参照実装 px68k-libretro libretro/winx68k.cpp:483 と同一
@@ -5849,7 +6400,7 @@ void mx68k_run_frame(void) {
      * アキュムレータからの減算はクランプ「前」の切り捨て値で行う(通常の55.46/61.46Hzでは
      * audio_frames は 795/718 近辺でありクランプは発動しない)。 */
     double vhz = mx68k_get_vsync_hz();
-    static double s_p465_audio_frame_accum = 0.0;
+    /* s_p465_audio_frame_accum は P1191 でファイルスコープへ移した(値の系列は不変) */
     /* P626 (D-62): レート基準を設定値へ。22050Hz 設定時は AudioUnit 出力も 22050Hz
      * なので、生成量も 22050/vhz でなければリングが恒常的に満杯になる。 */
     s_p465_audio_frame_accum += (double)g_audio_sample_rate_hz / vhz;
@@ -5862,8 +6413,20 @@ void mx68k_run_frame(void) {
     int16_t tmp_mix[AUDIO_FRAMES_MAX * 2];
 
     memset(tmp_opm, 0, sizeof(tmp_opm));
-    // OPM_Update はインターリーブされたステレオ L/R を buffer[0..length*2-1] へ書き込む
-    OPM_Update(tmp_opm, audio_frames, tmp_opm, tmp_opm + audio_frames * 2);
+#if P1190_OPMLOG_ENABLE
+    /* P1190 (D-163): G 行(フレーム境界時刻・生成サンプル数・このフレームの書込み数)。既定 OFF */
+    if (g_p1190_opmlog_on) p1190_opmlog_frame_gen(frame_num, audio_frames, vhz);
+#endif
+    if (s_p1191_on) {
+        /* P1191 (D-163): ライン末尾で部分生成済みの OPM バッファの残りを埋めて tmp_opm へ写す */
+        p1191_frame_end_fill(tmp_opm, audio_frames);
+    } else {
+        int64_t p1191_t0 = s_p1191_timing ? p1191_now_ns() : 0;   /* 計時のみ(音声データに触れない) */
+        // OPM_Update はインターリーブされたステレオ L/R を buffer[0..length*2-1] へ書き込む
+        OPM_Update(tmp_opm, audio_frames, tmp_opm, tmp_opm + audio_frames * 2);
+        if (s_p1191_timing) s_p1191_frame_ns += p1191_now_ns() - p1191_t0;
+    }
+    p1191_frame_stat(audio_frames);   /* P1191: 集計と 300 フレームごとの STAT 行(音声データに触れない) */
 
     memset(tmp_adpcm, 0, sizeof(tmp_adpcm));
     ADPCM_Update(tmp_adpcm, audio_frames, tmp_adpcm, tmp_adpcm + audio_frames * 2);

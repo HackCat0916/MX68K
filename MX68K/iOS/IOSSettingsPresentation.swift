@@ -179,6 +179,9 @@ struct IOSSettingsBarButtons: View {
                     fddMenu(drive: 2, titleKey: "FD2…")
                     fddMenu(drive: 3, titleKey: "FD3…")
                 }
+                // P1194(D-165)— 上向きに開いても FD2… → FD3… の宣言順に固定する
+                // (既定 .automatic による反転の疑いへの対策、効果は実機で判定する仮説)。
+                .menuOrder(.fixed)
                 .modifier(IOSBarTouchTarget(active: axis == .vertical))
             }
 
@@ -198,6 +201,9 @@ struct IOSSettingsBarButtons: View {
                     activeSheet = .loadState
                 }
             }
+            // P1194(D-165)— 上向きに開いても Save State → Load State… の宣言順に固定する
+            // (既定 .automatic による反転の疑いへの対策、効果は実機で判定する仮説)。
+            .menuOrder(.fixed)
             .disabled(viewModel.isStateOperationPending)
             .modifier(IOSBarTouchTarget(active: axis == .vertical))
 
@@ -301,8 +307,9 @@ struct IOSSettingsBarButtons: View {
                 // P729 — zip はコピーインせず、直接 ZIPFoundation で展開する
                 // (通常ファイルの `ImportedFileStore.importFile` copy-in 経路は
                 //  zip ファイル自体を disks/ へコピーする意味を持たないため通らない)。
-                // ★`configManager.config.fdd.setLastPath` も呼ばない —— 展開先は
-                //   一時ディレクトリであり、次回起動時には既にスイープ済みで無効な
+                // ★ZIP分岐ではパスを保存しない。マウント成功時に `onFDDArchiveMounted`
+                //   経由で、そのドライブの lastFDDxPath を空にする(P1193/D-164)——
+                //   展開先は一時ディレクトリであり、次回起動時には既にスイープ済みで無効な
                 //   パスになる。macOS 版は展開先の一時パスもそのまま永続化している
                 //   (`onFDDMounted`、:36-39)が、それは次回起動時に無効パスを参照する
                 //   既存の粗さであり、新規移植で複製しない(P729 計画 §変更内容5c)。
@@ -345,6 +352,13 @@ struct IOSSettingsBarButtons: View {
                 configManager.config.fdd.setWriteProtect(drive, protect)
                 configManager.save()
             }
+            // P1193/D-164 — ZIPマウント成功時に、そのドライブの lastFDDxPath を空にして即保存する
+            // (旧通常ファイルが再起動で再マウントされないように)。ZIP選択はこのビューの操作から
+            // 始まるため、その時点で登録済み——保留キューは不要。configを書くだけでVMは書かない。
+            viewModel.onFDDArchiveMounted = { drive in
+                configManager.config.fdd.setLastPath(drive, "")
+                configManager.save()
+            }
         }
     }
 
@@ -379,6 +393,10 @@ struct IOSSettingsBarButtons: View {
                 set: { viewModel.setWriteProtect(drive: drive, protect: $0) }
             ))
         }
+        // P1194(D-165)— 上向きに開いたときも宣言順(Select… → Eject → Write Protect)で
+        // 表示する。既定(.automatic)の並べ替えで上向きのとき逆順になる疑いへの対策。
+        // 入れ子の内側(FD2…/FD3…)への付与が効くか、外側の付与が効くかは実機で判定する仮説。
+        .menuOrder(.fixed)
         .modifier(IOSBarTouchTarget(active: axis == .vertical))
     }
 }

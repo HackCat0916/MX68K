@@ -88,7 +88,31 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
     /// P937 — 書込み禁止トグルの変更通知(macOS版`EmulatorViewModel.swift:214`と同型)。
     /// config永続化はこのクロージャを登録したルートビュー側の一箇所に集約する
     /// (トグル操作・Eject・ZIP強制保護・ゲスト起点イジェクト追従のすべてがここを通る)。
-    var onFDDWriteProtectChanged: ((Int, Bool) -> Void)?
+    ///
+    /// P1193/D-164 — `didSet`で、起動時WPリセットのうちクロージャ登録前に保留された分を
+    /// 流す(`.onAppear`での登録と`.task`での`start()`の順序に依存しないため)。
+    /// 実装メモ: `didSet`内でクロージャを呼んでも再入は起きない——登録されるクロージャ
+    /// (`IOSSettingsPresentation.swift`)はconfigの更新と`save()`だけを行い、このVMの
+    /// プロパティを書かない。保留配列は呼ぶ前にローカルへ移して空にしておく。
+    var onFDDWriteProtectChanged: ((Int, Bool) -> Void)? {
+        didSet {
+            guard let cb = onFDDWriteProtectChanged, !pendingLaunchWPResets.isEmpty else { return }
+            let drives = pendingLaunchWPResets
+            pendingLaunchWPResets.removeAll()
+            for d in drives {
+                cb(d, false)
+                mx68k_log("[Swift][iOS][P1193-WPRESET] drive=\(d) persisted on closure registration")
+            }
+        }
+    }
+    /// P1193/D-164 — 起動時のWPリセットを、保存クロージャの登録前に行った場合の保留分。
+    /// ★`@Published`にしない(ビュー更新は不要、内部の受け渡し専用)。メインスレッドでのみ触る。
+    private var pendingLaunchWPResets: [Int] = []
+    /// P1193 — ZIPイメージをマウントできたとき、そのドライブの lastFDDxPath を空にするための通知。
+    /// (ZIPの展開先は一時ディレクトリで次回起動時に掃除されるため永続化しない。旧通常ファイルの
+    ///  パスが残ると、再起動でZIPではなく旧ファイルが再マウントされる——D-164 hands-onで実測。)
+    /// 登録するクロージャはconfigの更新と`save()`だけを行い、このVMのプロパティを書かない(再入なし)。
+    var onFDDArchiveMounted: ((Int) -> Void)?
     /// P937 — 前回ステータス更新時点のメディア在席状態(`reconcileFDDWriteProtect`の
     /// エッジトリガ判定用。在席→非在席の遷移でのみトグルをOFFへ戻す)。
     private var fdd0MediaPresent = false
@@ -283,10 +307,13 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
         fdd1MediaPresent = false
         fdd2MediaPresent = false
         fdd3MediaPresent = false
+        // P1193/D-164 — ドライブごとに起動時に挿入できたかを記録する(未挿入ドライブのWPリセット用)。
+        var insertedAtLaunch = [false, false, false, false]
         let bootDisk = config.fdd.lastFDD0Path
         if !bootDisk.isEmpty, fm.fileExists(atPath: bootDisk) {
             let inserted = bootDisk.withCString { mx68k_fdd_insert(0, $0) }
             mx68k_log("[Swift][iOS] mx68k_fdd_insert(0) -> \(inserted)")
+            if inserted == 0 { insertedAtLaunch[0] = true }
             // P937 — `mountDisk`を経由しない直接挿入のため、トグル状態の再適用をここで個別に行う。
             if inserted == 0 && fdd0WriteProtect {
                 mx68k_fdd_set_write_protect(0, 1)
@@ -299,6 +326,7 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
         if !fdd1Disk.isEmpty, fm.fileExists(atPath: fdd1Disk) {
             let inserted = fdd1Disk.withCString { mx68k_fdd_insert(1, $0) }
             mx68k_log("[Swift][iOS] mx68k_fdd_insert(1) -> \(inserted)")
+            if inserted == 0 { insertedAtLaunch[1] = true }
             if inserted == 0 && fdd1WriteProtect {
                 mx68k_fdd_set_write_protect(1, 1)
             }
@@ -313,6 +341,7 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
             if !fdd2Disk.isEmpty, fm.fileExists(atPath: fdd2Disk) {
                 let inserted = fdd2Disk.withCString { mx68k_fdd_insert(2, $0) }
                 mx68k_log("[Swift][iOS] mx68k_fdd_insert(2) -> \(inserted)")
+                if inserted == 0 { insertedAtLaunch[2] = true }
                 if inserted == 0 && fdd2WriteProtect {
                     mx68k_fdd_set_write_protect(2, 1)
                 }
@@ -321,10 +350,27 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
             if !fdd3Disk.isEmpty, fm.fileExists(atPath: fdd3Disk) {
                 let inserted = fdd3Disk.withCString { mx68k_fdd_insert(3, $0) }
                 mx68k_log("[Swift][iOS] mx68k_fdd_insert(3) -> \(inserted)")
+                if inserted == 0 { insertedAtLaunch[3] = true }
                 if inserted == 0 && fdd3WriteProtect {
                     mx68k_fdd_set_write_protect(3, 1)
                 }
             }
+        }
+        // P1193/D-164 — 起動時に挿入できなかったドライブは、復元したWPをOFFへ戻す。
+        // (ZIP直接マウントはlastFDDxPathを残さないため、再起動後は必ず未挿入になるが、
+        //  configにはZIP強制保護のWP=trueだけが残っていた。挿入できたドライブは
+        //  macOS版と同じく前の状態のまま=P937の無条件復元を維持する。)
+        // FD2/FD3は外付けユニットOFFのとき挿入を試みないので、残した通常ファイルの
+        // WPを守るため、lastFDDxPathが空か不在(=守るべきファイルが無い)のときだけ落とす(Q-3案(ii))。
+        // Core側のWPは触らない(未挿入ドライブのROnlyはもともと0で、解除関数も無い)。
+        for d in 0..<4 where !insertedAtLaunch[d] && fddWriteProtect(d) {
+            if d >= 2 && !config.extensions.externalFDDUnit {
+                let p = (d == 2) ? config.fdd.lastFDD2Path : config.fdd.lastFDD3Path
+                if !p.isEmpty && fm.fileExists(atPath: p) { continue }   // 外付けONで再起動したときに再マウントされるファイルのWPは残す
+            }
+            setFddWriteProtect(d, false)
+            persistWriteProtectResetAtLaunch(d)
+            mx68k_log("[Swift][iOS][P1193-WPRESET] drive=\(d) wp reset at launch (not inserted)")
         }
 
         /* ★登録するコールバックはこの 2 本だけ(P723 で onSpeedUpdate を追加)。
@@ -1094,6 +1140,18 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
         }
     }
 
+    /// P1193/D-164 — 起動時の未挿入ドライブのWPリセットをconfigへ保存する。
+    /// 保存クロージャが未登録なら保留し、`onFDDWriteProtectChanged`の`didSet`で流す。
+    private func persistWriteProtectResetAtLaunch(_ drive: Int) {
+        if let cb = onFDDWriteProtectChanged {
+            cb(drive, false)
+            mx68k_log("[Swift][iOS][P1193-WPRESET] drive=\(drive) persisted immediately")
+        } else {
+            pendingLaunchWPResets.append(drive)
+            mx68k_log("[Swift][iOS][P1193-WPRESET] drive=\(drive) persist deferred (closure not registered yet)")
+        }
+    }
+
     /// FDDメニューの「Write Protect」トグルから呼ばれる公開API。
     func setWriteProtect(drive: Int, protect: Bool) {
         setFddWriteProtect(drive, protect)
@@ -1255,6 +1313,14 @@ final class MX68KiOSViewModel: ObservableObject, RendererHost {
             // P937 — トグル表示(ロックマーク)を実際の強制保護状態と一致させ、configにも反映する。
             // mount失敗時に表示だけONになる不一致を避けるため、この`if ok`の内側に置く。
             setFddWriteProtect(drive, true)
+            // P1193/D-164 — ZIPを実際にマウントできた時点でだけ、そのドライブのlastFDDxPathを空にする
+            // (展開失敗・選択キャンセル・mountDisk失敗では旧ファイルが入ったままなので旧パスを残す)。
+            if let cb = onFDDArchiveMounted {
+                cb(drive)
+                mx68k_log("[Swift][iOS][P1193-ZIPLASTPATH] drive=\(drive) lastPath cleared")
+            } else {
+                mx68k_log("[Swift][iOS][P1193-ZIPLASTPATH] drive=\(drive) closure not registered, lastPath NOT cleared")
+            }
             onFDDWriteProtectChanged?(drive, true)
         }
         // macOS: マウント結果によらず記録する(:1386-1387)。ここを`guard`で
