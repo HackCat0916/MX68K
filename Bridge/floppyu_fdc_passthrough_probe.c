@@ -38,8 +38,11 @@
  *    WRITE系は装置へ一切送らず書込み禁止(NW)エラーを合成する(MX独自方針)。
  *    (P1031: MX68K_FLOPPYU_WRITE=dryrun でデータ収集のみ。P1032: =wponly で、送信直前の非キャッシュ
  *     SDS が FT=0・WP=1・RY=1 を示した WRITE DATA 単一セクタに限り装置へ実送信する [P1032-WRSEND])
- *    マルチセクタ・MT=1・SCAN も装置へ送らず異常終了を合成する
+ *    マルチセクタ・MT=1 は装置へ送らず異常終了を合成する
  *    (READ DIAG は P1116、READ DELETED は P1120 で条件付き中継。条件外の形は異常終了を合成する)。
+ *    (P1206 C-16/D-167: SCAN EQUAL/LOW/HIGH は normal モードの単一セクタ[MT=0・R==EOT・N≤上限定数・MTC==128<<N]だけを、
+ *     参照実装[XM6t・XEiJ+t]と同じく WRITE DATA と同じ経路で装置へ中継し、実 FDC のリザルトをそのまま返す [P1206-SCAN]。
+ *     それ以外の形・他モードの SCAN は従来どおり異常終了を合成する)
  *    port1 の同期往復はエミュレーションスレッド上で行い、port2 の唯一の消費者もこのスレッド。
  *    設計・定数の根拠は .mx68k_cycles/P1009_plan.md(記号表・変更内容 1-a〜1-k)。
  *
@@ -593,7 +596,23 @@ static uint32_t s_rl_result_discarded;   /* P1018: 新規コマンドで未読 R
 /* P1031: WRITE DATA dryrun(MX68K_FLOPPYU_WRITE=dryrun)。装置へは一切送らず、ゲストの書込みデータを
  * 収集・記録してから従来どおり NW エラーを返す。分母 begin = done + aborted + 進行中 */
 #define P1031_TAG             "[P1031-WRDRY]"
-#define WR_BUF_CAP            1024u     /* 128<<3。N>3 は事前条件で拒否する */
+/* P1206(C-3): 収集(MX 内のバッファ)で受ける最大 N と収集・送出バッファの長さ。受付上限はモード別に rl_wr_n_max() が決め
+ * (dryrun=6、normal=FU_WR_DEV_N_MAX[N=5 は除外]、その他=3)、収集開始(rl_collect_begin)でも長さを再検査する */
+#define FU_WR_COLLECT_N_MAX   6u
+#define WR_BUF_CAP            8192u     /* 128<<FU_WR_COLLECT_N_MAX */
+_Static_assert((128u << FU_WR_COLLECT_N_MAX) == WR_BUF_CAP, "WR_BUF_CAP は 128<<FU_WR_COLLECT_N_MAX と一致すること");
+/* P1206(C-2): normal で装置へ送ってよい WRITE DATA の最大 N(-D で上書き可)。根拠: ふろっぴU君ファームの受信バッファ
+ * m_writeData[APP_BUFFER_SIZE](app.c 0.81 の 128 行)で、app.h:77 の APP_BUFFER_SIZE=0x4000(16384B)。app.h が 0.81 の
+ * ものであることはユーザーの明言、配布済み全版で 0x4000 であることはファーム作者の回答(ユーザー経由)。N=6 の 8192B は
+ * 16384B の 1/2 に収まる。閉じる場合(hands-on 失敗時の代替コミット・selftest の閉系統)は 3 にする。
+ * 3 のときは N≥4 の WRITE を装置へ送らず、2HT 行も通常は FORMAT の候補に入れない(rl_nmf_rows_dev) */
+#ifndef FU_WR_DEV_N_MAX
+#define FU_WR_DEV_N_MAX       6u
+#endif
+_Static_assert(FU_WR_DEV_N_MAX >= 3u && FU_WR_DEV_N_MAX <= FU_WR_COLLECT_N_MAX, "FU_WR_DEV_N_MAX は 3..FU_WR_COLLECT_N_MAX");
+/* P1206(C-3): dryrun の FORMAT ログ(rl_fmt_dryrun_complete)の16進表示の上限。FORMAT の収集は SC×4≤1020B なので従来の表示幅を保ち、
+ * WR_BUF_CAP に依存する大きなスタック配列を作らない */
+#define FU_FMT_LOG_CAP        1024u
 /* P1032/P1035: MX68K_FLOPPYU_WRITE の値。"dryrun"→DRYRUN、"wponly"→WPONLY、"1"→WRITE(段階1、柵つき)、それ以外→OFF
  * P1037: "armed"→ARMED(段階2a、武装マーカー付き使い捨てディスク限定の連続書込み)
  * P1053: "normal"→NORMAL(段階2b-1、武装なしの通常利用。交換後READ柵+同一キー連続書込み検知+読み戻し照合。
@@ -618,6 +637,9 @@ static uint16_t s_rl_wrcollect_mtc0 = 0;
 static uint8_t  s_rl_wrcollect_ocr0 = 0, s_rl_wrcollect_csr0 = 0;
 static uint32_t s_rl_wrcollect_begin, s_rl_wrcollect_done, s_rl_wrcollect_aborted, s_rl_wrcollect_refused;
 static uint32_t s_rl_wrcollect_lines;
+/* P1206(C-9): dryrun の WRITE DATA の収集完了ごとの行(専用予算 FU_AR_LOG_LIMIT) */
+#define P1206_WRDRY_TAG           "[P1206-WRDRY]"
+static uint32_t s_p1206_wrdry_lines = 0;
 /* P1100: WR_COLLECT 段階の切り分け診断(挙動変更なし、読取り専用)。DMA_Exec(0) 1回あたりの MTC 減少量を数え、
  * 1回の呼出しで1Bしか転送されない(候補b)か、無転送の呼出しが多い(候補a/c)かを区別する */
 #define P1100_TAG                 "[P1100-WRCOLL]"
@@ -650,8 +672,37 @@ static void p1100_begin(int is_fmt)
  * 装置へは一切送らず成功リザルトを合成する。dryrun 以外のモードでは従来どおり無条件拒否 */
 #define P1063_TAG             "[P1063-FMT]"
 static int      s_rl_wr_is_format = 0;    /* 収集中の内容が FORMAT の ID 表か(rl_start で毎回クリア) */
-static uint32_t s_rl_fmt_dryrun_n = 0;    /* dryrun FORMAT の受付回数(自己反証可能性の分母、sum 行へ出す) */
-static uint32_t s_rl_fmt_lines = 0;       /* [P1063-FMT] 行の出力数(FU_LOG_LIMIT で打切り) */
+/* P1206(C-16、D-167): SCAN EQUAL/LOW/HIGH(0x11/0x19/0x1D)の単一セクタ中継。参照実装(XM6t fdc_bridger.h・XEiJ+t FUK.java)と
+ * 同じく WRITE DATA と同じ経路(収集→MTC と9バイト→'W'→0x4D+データ→'w'/'C'→リザルト)で装置へ送り、実 FDC のリザルトを
+ * MX は解釈せずにそのまま返す(ユーザー決定 2026-12-13、U-10 (d)・U-12 A)。根拠・ゲート表は .mx68k_cycles/P1206_plan.md 第10版 */
+#define P1206_SCAN_TAG            "[P1206-SCAN]"
+#define P1206_WT_TAG              "[P1206-WT]"
+/* SCAN EQUAL かつ N≤3 の送信だけ、データ送信後に 'w'/'C' を待つ上限を延ばす。ファームはリザルトの前に同トラックの後続セクタを
+ * 装置内で先読みする(app.c 0.81 の 1588-1590・1407-1420、1セクタごとに無応答 2s で打切り・最大9セクタ、1487・181・1425)。
+ * 参照実装は締切を持たない(中立)ので、値はファームの打切り値から導いた MX だけの安全網(最悪約 3.5s の見積り、未実測) */
+#define FU_SCAN_DONE_DEADLINE_MS  8000
+static int      s_rl_wr_is_scan = 0;      /* 収集中の内容が SCAN のデータか(rl_start で毎回クリア) */
+static int      s_scan_inflight = 0;      /* SCAN を装置へ送り、リザルト待ち(結果分類・締切の切替えに使う。結果・打切りで落とす) */
+static int      s_scan_long_dl = 0;       /* 送信中の SCAN が EQUAL かつ N≤3(締切 FU_SCAN_DONE_DEADLINE_MS) */
+static uint32_t s_scan_seen = 0, s_scan_sent = 0, s_scan_results = 0, s_scan_ic0_sh = 0, s_scan_sn = 0, s_scan_ic_other = 0,
+                s_scan_invalid = 0, s_scan_aborted = 0, s_scan_checks = 0, s_scan_lines = 0;
+static uint32_t s_scan_sent_n[8];        /* 送った SCAN の N 別件数(H-S1 の N 別記録) */
+/* 拒否理由の計数(sum 行に名前つきで全件出す。受付前=scan_mode〜scan_mtc、送信前=refused_*) */
+enum { SCR_MODE = 0, SCR_MT, SCR_MULTI, SCR_N, SCR_MTC, SCR_N_DEV, SCR_FR_REL, SCR_VERIFY, SCR_NO_MEDIA, SCR_LATCHED,
+       SCR_UNIT_LATCHED, SCR_ATTR_HOLD, SCR_UNIT_CHANGED, SCR_FIRST_XFER, SCR_DRAIN, SCR_UNKNOWN, SCR_NOT_CONN, SCR_N_ };
+static const char* const SCR_NAME[SCR_N_] = { "scan_mode", "scan_mt", "scan_multi", "scan_n", "scan_mtc", "refused_n_dev",
+                                              "refused_fr_release_fail", "refused_format_verify", "refused_no_media",
+                                              "refused_latched", "refused_unit_latched", "refused_attr_hold",
+                                              "refused_unit_changed", "refused_first_xfer", "refused_drain", "refused_unknown",
+                                              "send_not_connected" };
+static uint32_t s_scan_ref[SCR_N_];
+/* P1206(HY-5): 書込み系(WRITE DATA・FORMAT・SCAN)のデータ送信完了時刻と 'w'/'C' の到着時刻(rl_wr_enter_wait_w で毎回0へ)。
+ * [P1206-WT] 行(専用予算 FU_AR_LOG_LIMIT)と、予算を使い切っても更新する種別ごとの最大値 */
+static int64_t  s_rl_wr_data_t_us = 0, s_rl_wr_w_t_us = 0, s_rl_wr_c_t_us = 0;
+static int64_t  s_wt_max_us[3] = { 0, 0, 0 };   /* 0=write 1=fmt 2=scan */
+static uint32_t s_wt_lines = 0, s_wt_n[3] = { 0, 0, 0 };
+static uint32_t s_rl_fmt_dryrun_n = 0;   /* dryrun FORMAT の受付回数(自己反証可能性の分母、sum 行へ出す) */
+static uint32_t s_rl_fmt_lines = 0;       /* [P1063-FMT] 行の出力数(P1205: FU_AR_LOG_LIMIT で打切り。全トラックの ID 表を採取するため) */
 
 /* P1064: MX68K_FLOPPYU_WRITE=fmt1。許可したトラック(C=0 限定)だけ WRITE ID を装置へ送る。
  * 送信前に装置へ触れない照合(Phase A)→非キャッシュ SDS(WP/RY/T0)と同期 READ ID(Phase B)→再検査(C0)→送信。
@@ -719,7 +770,8 @@ static int      s_st_fmt1_force_ret = 0;   /* 単体テスト専用: 0 以外な
 #endif
 
 /* P1067: normal モード(設定 UI 由来)の FORMAT(WRITE ID)。設定「Allow FORMAT on FloppyU disks」が ON のときだけ、
- * 標準2HD(1024B×8)形式の FORMAT を装置へ送る。fmt1 の状態変数・関数本体には手を入れず、状態は s_nmf_* として別に持つ。
+ * 受理表(s_nmf_fmt_rows、P1205: 標準2HD+9SCDRV 系4形式)のどれかの行に一致する FORMAT を装置へ送る。
+ * fmt1 の状態変数・関数本体には手を入れず、状態は s_nmf_* として別に持つ。
  * 記号・定数の根拠は .mx68k_cycles/P1067_plan.md 第3版・P1131_plan.md。
  * P1131: 旧形式を問わず書く(送信前の位置確認[MX 内部 READ ID による媒体記録の C/H/N 照合]と交換後READ柵を撤廃。
  * 参照実装と同水準)。位置の手がかりは PCN==ID表C(ゲストが直前に SEEK した意図との整合検査。PCN は装置 FDC の
@@ -728,8 +780,169 @@ static int      s_st_fmt1_force_ret = 0;   /* 単体テスト専用: 0 以外な
 #define P1067_TAG                 "[P1067-NMF]"
 #define P1132_TAG                 "[P1132-NMF]"
 #define FU_NMF_RUNS_PER_EPOCH     2u        /* 同一ユニット・同一エポックで開始してよい走行数(走行開始 C0H0 時にのみ判定) */
-#define FU_NMF_MAX_CYL            76u       /* 2HD のシリンダ 0..76(FU_AR_NCYL-1) */
-#define FU_NMF_LAST_POS           153u      /* 走行の最終位置 k=2C+H(C76H1) */
+#define FU_NMF_MAX_CYL            76u       /* STD 行(標準2HD)のシリンダ 0..76(FU_AR_NCYL-1) */
+#define FU_NMF_LAST_POS           153u      /* STD 行の走行の最終位置 k=2C+H(C76H1)。走行ごとの値は s_nmf_run_last */
+
+/* P1205: normal FORMAT の受理表。ゲストの FORMAT の (N,SC,GPL) と ID 表の全件が、どれかの行(走行中は走行の行)に
+ * 完全一致したときだけ送る。D(埋め草)は検査しない(P1133)。根拠区分は .mx68k_cycles/P1205_plan.md 記号表
+ * (STD は一次資料、9SC 4形式の GPL は dryrun 実測のみ、ID 規則は実測+Core:x68k/disk_dim.c の SetID)。
+ * 行の順序は固定で、行 index がビット位置(pm/idm/rows のマスク)。P1206 で 2HT 行を末尾へ足す */
+#define FU_NMF_ROW_MAX_CYL        79u       /* 受理表で許す最大シリンダ(表の不変条件、dryrun の SEEK 列の実測) */
+#define FU_NMF_IDS_MAX            15u       /* 受理表の最大 SC(2HC)。precheck の ids 表示・期待集合の上限 */
+_Static_assert(FU_NMF_IDS_MAX <= 32u, "検証の被覆マスク(uint32_t)に SC が収まること");
+typedef enum {
+    NMF_IDR_SEQ = 0,     /* (c,hd,i+1,N) */
+    NMF_IDR_R9PLUS,      /* 2HS: C0H0 の i=0 だけ R=1、他は R=10+i */
+    NMF_IDR_H80,         /* 2HDE: H=0x80|hd(C0H0 の i=0 だけ H=0x00) */
+    NMF_IDR_2HT_OTHERS   /* P1206: 2HT の C0H0 以外。i=0→(c,hd,1,4)、i=1→(c,hd,2,6)(N が i ごとに違う) */
+} nmf_idrule_t;
+typedef struct { uint8_t n, sc, gpl; nmf_idrule_t rule; } nmf_trk_t;
+typedef struct {
+    const char* name;
+    nmf_trk_t   t0, others;   /* C0H0 とそれ以外のトラック種別 */
+    uint8_t     max_cyl;      /* 走行の最終シリンダ(完走位置 = 2*max_cyl+1) */
+    uint8_t     absorb_c77;   /* 完走直後の C77H0 吸収(P1070)の対象か */
+} nmf_row_t;
+enum { NMF_ROW_STD = 0, NMF_ROW_2HS, NMF_ROW_2HDE, NMF_ROW_2HC, NMF_ROW_2DD9, NMF_ROW_2HT, NMF_ROW_N };   /* P1206: 2HT は末尾(bit5) */
+#define NMF_ROW_BIT(i)            (1u << (unsigned)(i))
+#define NMF_ROWS_ALL              ((1u << (unsigned)NMF_ROW_N) - 1u)
+#define NMF_STD_BIT               NMF_ROW_BIT(NMF_ROW_STD)
+/* 行ごとの値(_Static_assert で表の不変条件を検査できるよう、初期化子と同じマクロを使う) */
+#define NMF_STD_SC   8u
+#define NMF_STD_CYL  76u
+#define NMF_2HS_SC   9u
+#define NMF_2HS_CYL  79u
+#define NMF_2HDE_SC  9u
+#define NMF_2HDE_CYL 79u
+#define NMF_2HC_SC   15u
+#define NMF_2HC_CYL  79u
+#define NMF_2DD9_SC  9u
+#define NMF_2DD9_CYL 79u
+/* P1206(C-1): 2HT。C0H0 は 2HS と同一(N=3・SC=9・GPL=0x35・R9PLUS)、それ以外は N=4・SC=2・GPL=0x20 の 2 セクタ
+ * (2048B+8192B)。GPL は dryrun 実測のみ(0x35 は 1/1、0x20 は 10/159)と形式作者のソース 2HTCPY.S */
+#define NMF_2HT_SC_T0 9u
+#define NMF_2HT_SC   2u
+#define NMF_2HT_CYL  79u
+static const nmf_row_t s_nmf_fmt_rows[NMF_ROW_N] = {
+    /* 名前    C0H0(N, SC, GPL, 規則)                   それ以外                                 max_cyl     吸収 */
+    { "STD",  { 3u, NMF_STD_SC,  0x74u, NMF_IDR_SEQ },    { 3u, NMF_STD_SC,  0x74u, NMF_IDR_SEQ },    NMF_STD_CYL,  1u },
+    { "2HS",  { 3u, NMF_2HS_SC,  0x35u, NMF_IDR_R9PLUS }, { 3u, NMF_2HS_SC,  0x35u, NMF_IDR_R9PLUS }, NMF_2HS_CYL,  0u },
+    { "2HDE", { 3u, NMF_2HDE_SC, 0x35u, NMF_IDR_H80 },    { 3u, NMF_2HDE_SC, 0x35u, NMF_IDR_H80 },    NMF_2HDE_CYL, 0u },
+    { "2HC",  { 2u, NMF_2HC_SC,  0x54u, NMF_IDR_SEQ },    { 2u, NMF_2HC_SC,  0x54u, NMF_IDR_SEQ },    NMF_2HC_CYL,  0u },
+    { "2DD9", { 2u, NMF_2DD9_SC, 0x50u, NMF_IDR_SEQ },    { 2u, NMF_2DD9_SC, 0x50u, NMF_IDR_SEQ },    NMF_2DD9_CYL, 0u },
+    { "2HT",  { 3u, NMF_2HT_SC_T0, 0x35u, NMF_IDR_R9PLUS }, { 4u, NMF_2HT_SC, 0x20u, NMF_IDR_2HT_OTHERS }, NMF_2HT_CYL, 0u },
+};
+_Static_assert(NMF_ROW_N <= 32, "受理表の行数はマスク(uint32_t)に収まること");
+_Static_assert(NMF_STD_CYL == FU_NMF_MAX_CYL, "STD 行の max_cyl は FU_NMF_MAX_CYL と一致");
+_Static_assert(2u * NMF_STD_CYL + 1u == FU_NMF_LAST_POS, "STD 行の完走位置は FU_NMF_LAST_POS と一致");
+_Static_assert(NMF_STD_SC == 8u, "STD 行の SC は 8(照合表 FU_AR_NSEC と同じ)");
+_Static_assert(NMF_2HS_CYL <= FU_NMF_ROW_MAX_CYL && NMF_2HDE_CYL <= FU_NMF_ROW_MAX_CYL && NMF_2HC_CYL <= FU_NMF_ROW_MAX_CYL &&
+               NMF_2DD9_CYL <= FU_NMF_ROW_MAX_CYL && NMF_STD_CYL <= FU_NMF_ROW_MAX_CYL && NMF_2HT_CYL <= FU_NMF_ROW_MAX_CYL,
+               "全行の max_cyl ≦ FU_NMF_ROW_MAX_CYL");
+_Static_assert(NMF_STD_SC <= FU_NMF_IDS_MAX && NMF_2HS_SC <= FU_NMF_IDS_MAX && NMF_2HDE_SC <= FU_NMF_IDS_MAX &&
+               NMF_2HC_SC <= FU_NMF_IDS_MAX && NMF_2DD9_SC <= FU_NMF_IDS_MAX && NMF_2HT_SC_T0 <= FU_NMF_IDS_MAX &&
+               NMF_2HT_SC <= FU_NMF_IDS_MAX, "全行の SC ≦ FU_NMF_IDS_MAX");
+/* P1206: 2HT の C0H0 は 2HS と同一で、C0H0 では両行が同時に候補になる。走行の完走位置(2*min_cyl+1)が行の組で変わらないよう揃える */
+_Static_assert(NMF_2HT_CYL == NMF_2HS_CYL, "2HT と 2HS の max_cyl は一致すること");
+
+/* P1205(C-2): 行のトラック種別(C0H0 は t0、それ以外は others) */
+static const nmf_trk_t* rl_nmf_trk(const nmf_row_t* r, uint8_t c, uint8_t hd)
+{
+    return (c == 0u && hd == 0u) ? &r->t0 : &r->others;
+}
+
+/* P1205(C-2): 行の期待 ID(i=0..SC-1 番目の (C,H,R,N))。純関数 */
+static void rl_nmf_expect_id(const nmf_row_t* r, uint8_t c, uint8_t hd, uint32_t i, uint8_t out[4])
+{
+    const nmf_trk_t* t = rl_nmf_trk(r, c, hd);
+    out[0] = c;
+    out[1] = hd;
+    out[2] = (uint8_t)(i + 1u);
+    out[3] = t->n;
+    switch (t->rule) {
+    case NMF_IDR_SEQ:
+        break;
+    case NMF_IDR_R9PLUS:
+        out[2] = (c == 0u && hd == 0u && i == 0u) ? 1u : (uint8_t)(10u + i);
+        break;
+    case NMF_IDR_H80:
+        out[1] = (c == 0u && hd == 0u && i == 0u) ? 0x00u : (uint8_t)(0x80u | hd);
+        break;
+    case NMF_IDR_2HT_OTHERS:   /* P1206: C0H0 は t0(R9PLUS)を使うのでここへは来ない */
+        out[2] = (uint8_t)(i + 1u);
+        out[3] = (i == 0u) ? 4u : 6u;
+        break;
+    }
+}
+
+/* P1205(C-3): 候補行 cand の各行について独立に、(a) コマンド長・コマンド・そのトラック種別の (N,SC,GPL) が一致すれば *pm、
+ * (b) n == SC*4 かつ ID 表の全件が期待 ID と一致すれば *idm に立てる((a) の成否を見ない)。D(p[5])は見ない(P1133)。
+ * n == SC*4 を先に確かめてから ids を読む(dryrun の FORMAT 収集は n≦1020 まで来るので、行の SC を超えて読まない)。
+ * 純関数(状態・計数を更新しない)。本番経路(rl_nmf_try_send)と dryrun のログ(rl_fmt_dryrun_complete)で同じ関数・同じ表を使う */
+static void rl_nmf_rows_match(uint32_t cand, uint32_t cmd_n, const uint8_t* p, const uint8_t* ids, uint32_t n,
+                              uint8_t c, uint8_t hd, uint32_t* pm, uint32_t* idm)
+{
+    *pm = 0u;
+    *idm = 0u;
+    for (uint32_t ri = 0; ri < (uint32_t)NMF_ROW_N; ri++) {
+        if (!((cand >> ri) & 1u)) continue;
+        const nmf_row_t* r = &s_nmf_fmt_rows[ri];
+        const nmf_trk_t* t = rl_nmf_trk(r, c, hd);
+        if (cmd_n == 6u && p[0] == 0x4Du && p[2] == t->n && p[3] == t->sc && p[4] == t->gpl) *pm |= NMF_ROW_BIT(ri);
+        if (n != (uint32_t)t->sc * 4u) continue;
+        int ok = 1;
+        for (uint32_t i = 0; ok && i < t->sc; i++) {
+            uint8_t e[4];
+            rl_nmf_expect_id(r, c, hd, i, e);
+            if (memcmp(&ids[i * 4u], e, 4u) != 0) ok = 0;
+        }
+        if (ok) *idm |= NMF_ROW_BIT(ri);
+    }
+}
+
+/* P1205(C-7): 検証の READ ID の (C,H,R,N)(id[0..3])が rows のどれかの行の期待 ID(トラック c,hd)に属するか。
+ * 属すれば *idx に一致した i を入れて 1 */
+static int rl_nmf_id_in_rows(uint32_t rows, uint8_t c, uint8_t hd, const uint8_t* id, uint32_t* idx)
+{
+    for (uint32_t ri = 0; ri < (uint32_t)NMF_ROW_N; ri++) {
+        if (!((rows >> ri) & 1u)) continue;
+        const nmf_row_t* r = &s_nmf_fmt_rows[ri];
+        const nmf_trk_t* t = rl_nmf_trk(r, c, hd);
+        for (uint32_t i = 0; i < t->sc; i++) {
+            uint8_t e[4];
+            rl_nmf_expect_id(r, c, hd, i, e);
+            if (memcmp(id, e, 4u) == 0) { *idx = i; return 1; }
+        }
+    }
+    return 0;
+}
+
+/* P1205: rows の行のうち最小の max_cyl(rows==0 なら 0) */
+static uint32_t rl_nmf_rows_min_cyl(uint32_t rows)
+{
+    uint32_t m = 0xFFFFFFFFu;
+    for (uint32_t ri = 0; ri < (uint32_t)NMF_ROW_N; ri++)
+        if (((rows >> ri) & 1u) && s_nmf_fmt_rows[ri].max_cyl < m) m = s_nmf_fmt_rows[ri].max_cyl;
+    return m == 0xFFFFFFFFu ? 0u : m;
+}
+
+/* P1205: rows の最下位の行の SC(トラック c,hd の種別)。検証の被覆表示の分母(rows==0 なら 0) */
+static uint32_t rl_nmf_rows_sc(uint32_t rows, uint8_t c, uint8_t hd)
+{
+    for (uint32_t ri = 0; ri < (uint32_t)NMF_ROW_N; ri++)
+        if ((rows >> ri) & 1u) return rl_nmf_trk(&s_nmf_fmt_rows[ri], c, hd)->sc;
+    return 0u;
+}
+
+/* P1205: 行集合の名前(複数は '+' でつなぐ、空は "-")。ログ専用 */
+static void rl_nmf_rows_name(uint32_t rows, char* out, size_t outsz)
+{
+    size_t o = 0;
+    out[0] = '\0';
+    for (uint32_t ri = 0; ri < (uint32_t)NMF_ROW_N && o + 8u < outsz; ri++)
+        if ((rows >> ri) & 1u) o += (size_t)snprintf(out + o, outsz - o, "%s%s", o ? "+" : "", s_nmf_fmt_rows[ri].name);
+    if (o == 0u) snprintf(out, outsz, "-");
+}
 enum { NMF_SRC_OFF = 0, NMF_SRC_CONFIG = 1, NMF_SRC_ENV = 2, NMF_SRC_IGNORED = 3 };
 static const char* const NMF_SRC_NAME[4] = { "off", "config", "env", "ignored" };
 enum { NMF_VSRC_SEEK = 0, NMF_VSRC_FMT, NMF_VSRC_WRITE };
@@ -749,6 +962,10 @@ enum { NMF_REF_MODE = 0, NMF_REF_OFF, NMF_REF_SC_ZERO, NMF_REF_HALT, NMF_REF_CHA
        NMF_REF_BLANK_NOT_BLANK, NMF_REF_BLANK_RID_FAST, NMF_REF_BLANK_SLICE_END, NMF_REF_BLANK_PROBE,
        /* P1132: Phase 0 で予約検証が通らなかった FORMAT(停止の有無を問わず、そのコマンドは装置へ送らない) */
        NMF_REF_VERIFY_FAILED,
+       /* P1205: 9SC 行のスライス(MX68K_FLOPPYU_9SC_SLICE)の不正値(Phase A、装置非接触・停止なし)/終端(Phase 0、停止) */
+       NMF_REF_9SC_SLICE_INVALID, NMF_REF_9SC_SLICE_END,
+       /* P1206(C-13): 2HT 走行中、直前トラックの R=2 N=6 の WRITE が装置へ届かないまま次の FORMAT が来た(Phase 0、装置非接触) */
+       NMF_REF_2HT_WR_MISSING,
        NMF_REF_N };
 static const char* const NMF_REF_NAME[] = {
     "refused_mode", "refused_off", "refused_sc_zero", "refused_halt", "refused_chain", "refused_latched",
@@ -761,7 +978,9 @@ static const char* const NMF_REF_NAME[] = {
     "refused_first_xfer", "refused_not_drained",   /* P1131: G-FT(通常経路)/判定前の port2 読み切り不成立 */
     "refused_blank_env_invalid", "refused_blank_fast_mode", "refused_blank_swap", "refused_blank_first_xfer",
     "refused_blank_not_blank", "refused_blank_rid_fast", "refused_blank_slice_end", "refused_blank_probe",   /* P1126 */
-    "refused_verify_failed" };   /* P1132 */
+    "refused_verify_failed",     /* P1132 */
+    "refused_9sc_slice_invalid", "refused_9sc_slice_end",   /* P1205 */
+    "refused_2ht_wr_missing" };   /* P1206 */
 _Static_assert(sizeof(NMF_REF_NAME) / sizeof(NMF_REF_NAME[0]) == NMF_REF_N, "NMF_REF_NAME と NMF_REF_* の要素数が一致しない");
 static int      s_rl_format_cfg = 0;       /* 設定値(install 直前に EmulatorBridge.c から渡される) */
 static int      s_nmf_on = 0;              /* install で確定: normal かつ(設定由来+設定 ON、または env 経路) */
@@ -772,10 +991,55 @@ static int         s_nmf_inflight = 0;     /* 送信した normal FORMAT のリ�
 static int         s_nmf_halt = 0;         /* 停止ラッチ(解除経路なし)。装置状態が既知の中断は rl_nmf_abort_run(停止しない、P1132) */
 static const char* s_nmf_halt_why = "-";
 static int         s_nmf_partial = 0;      /* 走行中に停止した(ディスクが半端に初期化された可能性) */
-static int         s_nmf_run_active = 0;   /* 走行中(C0H0 送信で開始、C76H1 検証 ok で完走) */
+static int         s_nmf_run_active = 0;   /* 走行中(C0H0 送信で開始、行の完走位置 s_nmf_run_last の検証 ok で完走) */
 static uint8_t     s_nmf_run_us = 0;       /* 走行中の装置ユニット */
 static uint32_t    s_nmf_run_pos = 0;      /* 次に期待する位置 k=2C+H */
 static uint32_t    s_nmf_run_ue = 0;       /* 走行開始時の ue[run_us] */
+/* P1205: 走行の受理表の行(走行開始=k=0 の送信確定時に採取。走行中は rows との積で絞る)と完走位置 */
+static uint32_t    s_nmf_run_rows = 0;     /* 走行の候補行集合(マスク) */
+static uint32_t    s_nmf_run_last = FU_NMF_LAST_POS;   /* 走行の完走位置 2*max_cyl+1(STD=153、9SC=159) */
+static uint32_t    s_nmf_sent_rows = 0, s_nmf_v_rows = 0;   /* 送信したトラックの一致行 / 検証で照合する行(結果受領で写す) */
+static uint32_t    s_nmf_fmt_rows_sent[NMF_ROW_N];   /* 行別の送信数(sum 行の fmt_rows_sent=) */
+static uint32_t    s_nmf_map_inval_skip_cyl = 0;     /* 照合表の範囲外(c≧FU_AR_NCYL)で無効化を飛ばした回数(C-5) */
+/* P1205(C-11): hands-on 用の 9SC 行スライス。install で MX68K_FLOPPYU_9SC_SLICE を解析(数字1〜3桁・0〜159 のみ有効、
+ * 未設定=無効、それ以外=不正)。STD 行には効かない */
+static int         s_nmf_9sc_slice_on = 0, s_nmf_9sc_slice_invalid = 0;
+static uint32_t    s_nmf_9sc_slice_k = 0;
+static char        s_nmf_9sc_slice_raw[24] = "unset";
+/* P1206(C-2): 2HT 行を通常の(走行外の)FORMAT の候補に入れるか。上限定数 FU_WR_DEV_N_MAX≥6(既定)なら常に入れる。
+ * 閉じたビルド(3)では、9SC スライス K≤NMF_2HT_PRE_SLICE_MAX の hands-on(送るのは C0H0・C0H1 の FORMAT まで)のときだけ入れる
+ * (FORMAT と WRITE[N=6]を同じ条件で開閉する不変条件を、閉じたビルドでも守る) */
+#define NMF_2HT_PRE_SLICE_MAX     1u
+static uint32_t rl_nmf_rows_dev(void)
+{
+    int open = (FU_WR_DEV_N_MAX >= 6u) || (s_nmf_9sc_slice_on && s_nmf_9sc_slice_k <= NMF_2HT_PRE_SLICE_MAX);
+    return open ? NMF_ROWS_ALL : (NMF_ROWS_ALL & ~NMF_ROW_BIT(NMF_ROW_2HT));
+}
+/* P1206(C-2/C-8): env 行の ht_gate=(open=上限定数≥6、slice=閉じたビルドでスライス例外が効く、closed=それ以外)。ログ専用 */
+static const char* rl_nmf_ht_gate_name(void)
+{
+    if (FU_WR_DEV_N_MAX >= 6u) return "open";
+    return (s_nmf_9sc_slice_on && s_nmf_9sc_slice_k <= NMF_2HT_PRE_SLICE_MAX) ? "slice" : "closed";
+}
+/* P1206(C-13): 2HT 走行中に、送った FORMAT のトラック(c,h、位置 k)の R=2 N=6 の WRITE がまだ装置へ届いていないことの記録(wexp)。
+ * 立てる=2HT だけに絞られたトラック(C0H0 以外)の FORMAT 送信確定時。消す=その WRITE を装置へ送った時(rl_send_write_cmd の
+ * 戻り値 != -1)・最終トラックで MX 側の理由で送らなかった時・走行の中断/停止・bringup(rl_ft_clear)・install・新しい走行の開始。
+ * 途中トラックで消えないまま次の FORMAT が来たら Phase 0 で refused_2ht_wr_missing(K 中断)。
+ * tail_block=最終トラック(k=159)の R=2 を MX 側の理由で送らなかった場合の、そのユニット・その盤(ue)に限った後続 WRITE の拒否
+ * (U-8 α)。欠けた R=2 そのもの(同じ c,h の R=2 N=6)の再送は通し、装置へ送れたら解除する(一過性の拒否を盤交換まで
+ * 恒久化しない、Fable5 D-1)。解除=その再送の送信・そのユニットの ue の前進・同じユニットの新しい走行の開始(k=0)・install */
+#define P1206_2HT_TAG             "[P1206-2HT]"
+static int         s_nmf_2ht_wexp_valid = 0;
+static uint8_t     s_nmf_2ht_wexp_us = 0, s_nmf_2ht_wexp_c = 0, s_nmf_2ht_wexp_h = 0;
+static uint32_t    s_nmf_2ht_wexp_k = 0;
+static int         s_nmf_2ht_wexp_last = 0;   /* 立てた時点で k が走行の完走位置(最終トラック)だった */
+static int         s_nmf_2ht_tail_valid = 0;
+static uint8_t     s_nmf_2ht_tail_us = 0;
+static uint8_t     s_nmf_2ht_tail_c = 0, s_nmf_2ht_tail_h = 0;   /* 欠けた R=2 のトラック(その再送だけは通す、Fable5 D-1) */
+static uint32_t    s_nmf_2ht_tail_ue = 0;
+static uint32_t    s_nmf_2ht_wexp_set_n = 0, s_nmf_2ht_wexp_clr_n = 0, s_nmf_2ht_wexp_miss = 0, s_nmf_2ht_tail_block = 0;
+static uint32_t    s_nmf_2ht_lines = 0;
+static void rl_2ht_wexp_drop(const char* why);   /* 定義は rl_nmf_halt の前 */
 static uint32_t    s_nmf_run_n[4];         /* エポック内で開始した走行数(ユニット別) */
 static int         s_nmf_ep_valid[4];
 static uint32_t    s_nmf_ep_ue[4];         /* run_n を数えているエポック(ue[us]) */
@@ -797,8 +1061,13 @@ static uint32_t    s_nmf_seen, s_nmf_ref[NMF_REF_N], s_nmf_sends, s_nmf_ok, s_nm
                    s_nmf_runs_aborted, s_nmf_pcn_rec, s_nmf_pcn_inval_seek, s_nmf_pcn_inval_sense, s_nmf_pcn_inval_bringup,
                    s_nmf_pcn_inval_sync, s_nmf_pcn_inval_all, s_nmf_map_inval, s_nmf_wr_refused,
                    s_nmf_pcn_inval_diag;   /* P1116: READ DIAG 中継(装置内 seekAgain でヘッドが動き得る) */
-static uint32_t    s_nmf_wr_mt = 0, s_nmf_wr_multi = 0, s_nmf_wr_nbig = 0;   /* WRITE DATA の受付前拒否の内訳(R-g2 観測用) */
-/* 行種別ごとの予算(各 FU_AR_LOG_LIMIT)。1走行=154トラックで precheck/result/verify 各154行、sent+wsync 308行 */
+static uint32_t    s_nmf_wr_mt = 0, s_nmf_wr_multi = 0, s_nmf_wr_nbig = 0;   /* WRITE DATA の受付前拒否の内訳(R-g2 観測用)。
+                                                                             * P1206: nbig は受付上限(rl_wr_n_max・normal の N=5)超え */
+/* P1206: nbig_dev=normal で N>3 を受付前に拒否した数(nbig の内訳)、cap_refused=収集開始の防御(C-5)、
+ * nbig_sync=高速モードで N>3 を同期経路へ回した数(C-7)、ndev_refused/ndev_cmd_refused=送信側の上限ゲート C-14 (i)/(ii) */
+static uint32_t    s_nmf_wr_nbig_dev = 0, s_rl_wr_cap_refused = 0, s_nm_fast_bign_sync = 0;
+static uint32_t    s_rl_wr_ndev_refused = 0, s_rl_wr_ndev_cmd_refused = 0;
+/* 行種別ごとの予算(各 FU_AR_LOG_LIMIT)。1走行=154トラック(STD 行。9SC 行は160)で precheck/result/verify 各154行、sent+wsync 308行 */
 static uint32_t    s_nmf_pre_lines = 0, s_nmf_lines = 0, s_nmf_res_lines = 0, s_nmf_v_lines = 0, s_nmf_pcn_lines = 0;
 /* P1070: FORMAT.X は走行(C0H0..C76H1)の後に C77H0 を1回余分に要求することがある(形式テーブル上限154 → 155回目、
  * ふろっぴU君経由の実測は 154回[P1063]と 155回[P1067/P1069/P1070 H-0]の両方があり差の原因は未解明)。
@@ -909,8 +1178,8 @@ static uint32_t    s_nmfb_seen = 0, s_nmfb_probe_would_send = 0, s_nmfb_sends = 
 /* G-FT: 最後の bringup(FU_INIT=装置の深いリセット、TNB:app.c:720 で m_isFirstTrasnfer=true)以降に、装置ファームの
  * 転送群コマンド(READ/WRITE/SCAN/WRITE ID、app.c:1269-1306, 2151-2160)のリザルトを受領・採用したか。
  * セットはリザルト受領時のみ(1バイト目を送っただけでは立てない)。漏れは拒否方向にしか働かない */
-enum { FT_SRC_NONE = 0, FT_SRC_READ, FT_SRC_WRITE, FT_SRC_FMT };
-static const char* const FT_SRC_NAME[4] = { "-", "read", "write", "fmt" };
+enum { FT_SRC_NONE = 0, FT_SRC_READ, FT_SRC_WRITE, FT_SRC_FMT, FT_SRC_SCAN };   /* P1206(C-16): SCAN を追加 */
+static const char* const FT_SRC_NAME[5] = { "-", "read", "write", "fmt", "scan" };
 static int         s_rl_ft_seen = 0;
 static uint32_t    s_rl_ft_gen = 0;
 static uint8_t     s_rl_ft_cmd = 0;
@@ -958,6 +1227,7 @@ static void rl_ft_clear(void)
 {
     s_rl_ft_seen = 0;
     s_rl_ft_clr_n++;
+    rl_2ht_wexp_drop("bringup");   /* P1206(C-13): 装置の深いリセットの可能性。走行も検証も続かないので記録を残さない */
 }
 /* 判定: USB 世代が変われば電源投入・USB 切断後の深いリセット(app.c:1085, 2376)が起き得たので無効 */
 static int rl_ft_ok(uint32_t gen_now)
@@ -1296,6 +1566,67 @@ static int      s_nm_loop_valid = 0;
 static uint8_t  s_nm_loop_key[5];
 static uint32_t s_nm_loop_cnt = 0, s_nm_loop_cnt_max = 0, s_nm_loop_trip = 0, s_nm_loop_time_reset = 0;
 static int64_t  s_nm_loop_t_us = 0;
+/* P1206(C-17、ユーザー決定 U-11・U-13 (a)): 無期限ループ検出の強化。既存の c9(直前と同じキーの連続)はそのまま残し、直近
+ * FU_WR_LOOP_TBL 件のキー(us,C,H,R,N)+データ FNV の表で、間に別のキーが挟まっても同一内容の再書込みを数える(H-3 の A,B,A,B 型)。
+ * 前回から FU_WR_LOOP_RESET_MS を超えて空いたら数え直す。FU_WR_LOOP_MAX を超える書込みは refused_loop で拒否し、そのユニット・
+ * その盤(ue 不変の間)への以後の書込みを止める(全体ラッチは立てない。盤交換=ue 前進・同じユニットの次の走行開始 k=0・install で解除)。
+ * 更新は c9 と同じく装置へ書込みコマンドを実際に送った時点だけ(送らなかった書込みでは更新しない)。SCAN は数えない。
+ * P1206(C-17b、ユーザー決定 U-16 (i)): 進捗による数え直し。ユニットごとの進捗カウンタ s_nm_lt_epoch[] を持ち、表に一致の無い
+ * 書込み(=新しい内容)を送るたびにそのユニットの値を1増やす。一致した書込みの回数は「窓内 かつ 項目の ep が現在の進捗カウンタと
+ * 等しい(前回の後に同じユニットへ新しい内容の書込みが1件も無い)」ときだけ前回+1、それ以外は1。H-L2 の正常な COPY(同じ内容の
+ * 書き戻しの間に内容の変わる書込みが挟まる)を数えず、同じ内容だけが周期的に繰り返される無期限ループ(h3・h3b)は従来どおり止める。
+ * 新規則の回数は旧規則以下(表の挿入・置換の規則は不変)。進捗カウンタは単調に増えるだけで、解除・install でも消さない */
+#define P1206_LOOP_TAG            "[P1206-LOOP]"
+#define FU_WR_LOOP_TBL            4u
+typedef struct { int valid; uint8_t key[5]; uint32_t fnv, cnt, ep; int64_t t_us; } rl_nm_lt_t;
+static rl_nm_lt_t s_nm_lt[FU_WR_LOOP_TBL];
+static uint32_t s_nm_lt_cnt_max = 0, s_nm_lt_trip = 0, s_nm_lblk_refused = 0, s_nm_lblk_release_n = 0;
+static uint32_t s_nm_lt_epoch[4];            /* P1206(C-17b): ユニット別の進捗カウンタ(新しい内容の書込みを送るたびに +1) */
+static uint32_t s_nm_lt_prog_reset = 0;      /* P1206(C-17b): 一致して窓内なのに、進捗で数え直した回数(送った書込みだけ数える) */
+static int      s_nm_lblk_valid[4];
+static uint32_t s_nm_lblk_ue[4];
+/* P1206(C-17): 表の検索(キーとデータ FNV の両方が一致する項目、無ければ -1) */
+static int rl_nm_lt_find(const uint8_t key[5], uint32_t fnv)
+{
+    for (uint32_t i = 0; i < FU_WR_LOOP_TBL; i++)
+        if (s_nm_lt[i].valid && s_nm_lt[i].fnv == fnv && memcmp(s_nm_lt[i].key, key, 5) == 0) return (int)i;
+    return -1;
+}
+/* P1206(C-17): 表の生値(キー/FNV/回数/前回からの ms/C-17b の ep)を1行分の文字列へ */
+static void rl_nm_lt_str(char* out, size_t sz, int64_t now)
+{
+    size_t o = 0;
+    out[0] = '\0';
+    for (uint32_t i = 0; i < FU_WR_LOOP_TBL && o + 96 < sz; i++) {   /* 1項目は最長でも約 80 字(C-17b の /e<ep> を含む) */
+        const rl_nm_lt_t* e = &s_nm_lt[i];
+        if (!e->valid) { o += (size_t)snprintf(out + o, sz - o, "%s-", i ? ";" : ""); continue; }
+        o += (size_t)snprintf(out + o, sz - o, "%s%u,%u,%u,%u,%u/0x%08x/%u/%lld/e%u", i ? ";" : "", e->key[0], e->key[1], e->key[2],
+                              e->key[3], e->key[4], (unsigned)e->fnv, (unsigned)e->cnt, (long long)((now - e->t_us) / 1000),
+                              (unsigned)e->ep);
+    }
+}
+/* P1206(C-17): 停止の解除(why=ue_changed / run_start / install)。解除は発火(33 回の書込みが要る)の後にしか起きず稀なので、
+ * 行は予算対象外 */
+static void rl_nm_lblk_release(uint8_t us, const char* why)
+{
+    us &= 3u;
+    if (!s_nm_lblk_valid[us]) return;
+    s_nm_lblk_valid[us] = 0;
+    s_nm_lblk_release_n++;
+    /* 解除したユニットの表の項目も消す(残すと、入れ直した盤への同じ内容の最初の書込みが前の回数を引き継いで直ちに再発火する) */
+    for (uint32_t i = 0; i < FU_WR_LOOP_TBL; i++)
+        if (s_nm_lt[i].valid && (s_nm_lt[i].key[0] & 3u) == us) s_nm_lt[i].valid = 0;
+    debug_log(P1206_LOOP_TAG " release f=%d unit=%u why=%s blk_ue=%u ue_now=%u release_n=%u\n", g_mx68k_frame_num, (unsigned)us,
+              why, (unsigned)s_nm_lblk_ue[us], (unsigned)s_nm_ue[us], (unsigned)s_nm_lblk_release_n);
+}
+/* P1206(C-17): 停止がこのユニットに効いているか。ue が進んでいれば(盤交換等)ここで解除する */
+static int rl_nm_lblk_blocks(uint8_t us)
+{
+    us &= 3u;
+    if (!s_nm_lblk_valid[us]) return 0;
+    if (s_nm_ue[us] != s_nm_lblk_ue[us]) { rl_nm_lblk_release(us, "ue_changed"); return 0; }
+    return 1;
+}
 /* 読み戻し照合表(装置側ユニット×2HD形状) */
 typedef struct {
     uint32_t last_fnv, epoch_ue, epoch_gen, len;
@@ -1642,8 +1973,86 @@ static void rl_p1_after(int ext, int64_t dt, size_t rxlen, int r)
 /* P1067: normal FORMAT の、装置状態不明の停止の唯一の入口(状態既知の中断は rl_nmf_abort_run、P1132)。最初の理由を保持し、
  * 走行中なら半端状態(partial)を立て、同プロセスの normal WRITE DATA も止める(rl_nm_latch)。書込みラッチが先に別経路で
  * 立った場合も、呼出し側(打切り4経路)から必ず呼ぶ */
+/* P1206(C-13): [P1206-2HT] 行(専用予算 FU_AR_LOG_LIMIT)。判定に使った生値(wexp・tail の記録とこのコマンドの CHRN)を出す */
+static void rl_2ht_log(const char* ev, const char* why, const char* decision)
+{
+    if (s_nmf_2ht_lines >= FU_AR_LOG_LIMIT) return;
+    s_nmf_2ht_lines++;
+    debug_log(P1206_2HT_TAG " %s f=%d why=%s decision=%s wexp_valid=%d us=%u c=%u h=%u k=%u cmd=0x%02x cmd_us=%u C=%u H=%u R=%u N=%u"
+              " tail_valid=%d tail_us=%u tail_ue=%u ue_now=%u,%u,%u,%u run_active=%d run_us=%u run_pos=%u"
+              " set_n=%u clr_n=%u miss=%u tail_block=%u\n",
+              ev, g_mx68k_frame_num, why, decision, s_nmf_2ht_wexp_valid, (unsigned)s_nmf_2ht_wexp_us,
+              (unsigned)s_nmf_2ht_wexp_c, (unsigned)s_nmf_2ht_wexp_h, (unsigned)s_nmf_2ht_wexp_k, (unsigned)s_rl_cmd[0],
+              (unsigned)(s_rl_cmd[1] & 3u), (unsigned)s_rl_cmd[2], (unsigned)s_rl_cmd[3], (unsigned)s_rl_cmd[4], (unsigned)s_rl_cmd[5],
+              s_nmf_2ht_tail_valid, (unsigned)s_nmf_2ht_tail_us, (unsigned)s_nmf_2ht_tail_ue,
+              (unsigned)s_nm_ue[0], (unsigned)s_nm_ue[1], (unsigned)s_nm_ue[2], (unsigned)s_nm_ue[3],
+              s_nmf_run_active, (unsigned)s_nmf_run_us, (unsigned)s_nmf_run_pos,
+              (unsigned)s_nmf_2ht_wexp_set_n, (unsigned)s_nmf_2ht_wexp_clr_n, (unsigned)s_nmf_2ht_wexp_miss,
+              (unsigned)s_nmf_2ht_tail_block);
+}
+
+/* P1206(C-13): wexp を消す(有効なときだけログ) */
+static void rl_2ht_wexp_drop(const char* why)
+{
+    if (!s_nmf_2ht_wexp_valid) return;
+    rl_2ht_log("wexp drop", why, "-");
+    s_nmf_2ht_wexp_valid = 0;
+}
+
+/* P1206(C-13): 現在の WRITE DATA コマンド(s_rl_cmd)が wexp の R=2 N=6 の WRITE か(装置ユニット・C・H・R・N の一致) */
+static int rl_2ht_wexp_match(void)
+{
+    const uint8_t* p = s_rl_cmd;
+    return s_nmf_2ht_wexp_valid && (p[0] & 0x1Fu) == 5u && (p[1] & 3u) == s_nmf_2ht_wexp_us && p[2] == s_nmf_2ht_wexp_c &&
+           p[3] == s_nmf_2ht_wexp_h && p[4] == 2u && p[5] == 6u;
+}
+
+/* P1206(C-13): 現在の WRITE DATA を MX 側の理由で装置へ送らなかった(rl_wr_try_send の拒否・同期 SEEK 失敗・入口の強制 READY
+ * 解除失敗・rl_send_write_cmd の -1・C-14 (i)・case 5 の受付前拒否)。wexp の WRITE なら、途中トラックは記録を残して次の FORMAT の
+ * Phase 0 に任せ、最終トラック(走行の完走位置)は tail_block を立てて記録を消す(U-8 α)。wexp と違う CHRN なら何もしない */
+static void rl_2ht_wr_unsent(const char* why)
+{
+    if (!rl_2ht_wexp_match()) return;
+    if (s_nmf_2ht_wexp_last) {
+        uint8_t us = s_nmf_2ht_wexp_us & 3u;
+        s_nmf_2ht_wexp_miss++;
+        s_nmf_2ht_tail_block++;
+        s_nmf_2ht_tail_valid = 1;
+        s_nmf_2ht_tail_us = us;
+        s_nmf_2ht_tail_ue = s_nm_ue[us];
+        s_nmf_2ht_tail_c = s_nmf_2ht_wexp_c;
+        s_nmf_2ht_tail_h = s_nmf_2ht_wexp_h;
+        rl_2ht_log("tail_block", why, "tail_block");
+        s_nmf_2ht_wexp_valid = 0;
+        return;
+    }
+    rl_2ht_log("miss", why, "wait_next_fmt");
+}
+
+/* P1206(C-13): tail_block が現在の WRITE DATA のユニットに効いているか。ue が進んでいれば(盤交換等)ここで解除する */
+static int rl_2ht_tail_blocks(void)
+{
+    if (!s_nmf_2ht_tail_valid) return 0;
+    uint8_t us = s_rl_cmd[1] & 3u;
+    if (s_nm_ue[s_nmf_2ht_tail_us & 3u] != s_nmf_2ht_tail_ue) {
+        rl_2ht_log("tail_release", "ue_changed", "-");
+        s_nmf_2ht_tail_valid = 0;
+        return 0;
+    }
+    return us == s_nmf_2ht_tail_us;
+}
+
+/* P1206(Fable5 D-1): 現在の WRITE DATA が tail_block の原因になった R=2(同じユニット・c・h の R=2 N=6)の再送か */
+static int rl_2ht_tail_match(void)
+{
+    const uint8_t* p = s_rl_cmd;
+    return s_nmf_2ht_tail_valid && (p[0] & 0x1Fu) == 5u && (p[1] & 3u) == s_nmf_2ht_tail_us && p[2] == s_nmf_2ht_tail_c &&
+           p[3] == s_nmf_2ht_tail_h && p[4] == 2u && p[5] == 6u;
+}
+
 static void rl_nmf_halt(const char* why)
 {
+    rl_2ht_wexp_drop("halt");   /* P1206(C-13): 停止で走行は続かない */
     if (s_nmf_ld_valid) { s_nmf_ld_valid = 0; s_nmf_ld_exp_halt++; }   /* P1070 X1: 停止で完走記録を失効(早期 return より前) */
     if (s_nmf_run_active) s_nmf_partial = 1;
     if (s_nmf_halt) return;
@@ -1675,6 +2084,7 @@ static void rl_nmf_abort_run(const char* why, const char* detail, const char* vx
 {
     uint8_t us = s_nmf_run_us & 3u;
     int was_active = s_nmf_run_active;
+    rl_2ht_wexp_drop("abort_run");   /* P1206(C-13): 走行を閉じたので記録を残さない */
     if (s_nmf_ld_valid) { s_nmf_ld_valid = 0; s_nmf_ld_exp_abort++; }   /* 中断を挟んだ C77H0 吸収の禁止(halt の X1 と同じ) */
     if (s_nmf_run_active) {
         s_nmf_partial = 1;
@@ -1699,10 +2109,19 @@ static int rl_nmf_ref_known(int ref)
     switch (ref) {
     case NMF_REF_UNIT_CHANGED: case NMF_REF_NO_PCN: case NMF_REF_PCN: case NMF_REF_PARAM: case NMF_REF_IDS:
     case NMF_REF_CYL: case NMF_REF_ORDER: case NMF_REF_COLLECT: case NMF_REF_NO_MEDIA: case NMF_REF_WP: case NMF_REF_T0:
+    case NMF_REF_2HT_WR_MISSING:   /* P1206(C-13): 装置非接触(Phase 0)。書込みラッチ・プロセス寿命の停止は使わない(F-2) */
         return 1;
     default:
         return 0;
     }
+}
+
+/* P1205(C-11): 9SC スライスの表示値(有効なら K、未設定は off、不正値は invalid)。ログ専用 */
+static void rl_nmf_slice_str(char* out, size_t outsz)
+{
+    if (s_nmf_9sc_slice_on)           snprintf(out, outsz, "%u", (unsigned)s_nmf_9sc_slice_k);
+    else if (s_nmf_9sc_slice_invalid) snprintf(out, outsz, "invalid");
+    else                              snprintf(out, outsz, "off");
 }
 
 /* P1067: PCN 記録の無効化(unit<0 は全ユニット)。cnt は契機別の計数先 */
@@ -3107,6 +3526,20 @@ static void rl_abort_op(int re)
 {
     rl_rd_hold_drop(RE_NAME[re]);   /* P1139: 打ち切る READ が hold 中なら公開せずに落とす */
     if (rl_in_write_wait()) {
+        /* P1206(C-16): SCAN の送信後の打切り(タイムアウト・'t'・切断・新コマンド等)。書込みと同じく装置状態不明として以下の
+         * ラッチ+bringup 無効化+合成 OR へ進む(SCAN は媒体を書かないが、装置の FDC がどの段階にあるかは分からない) */
+        if (s_scan_inflight) {
+            s_scan_inflight = 0;
+            s_scan_aborted++;
+            if (s_scan_lines < FU_AR_LOG_LIMIT) {
+                s_scan_lines++;
+                debug_log(P1206_SCAN_TAG " abort f=%d re=%s state=%s cmd=0x%02x C=%u H=%u R=%u N=%u data_sent=%d long_dl=%d"
+                          " since_data_us=%lld aborted=%u\n",
+                          g_mx68k_frame_num, RE_NAME[re], RL_STATE_NAME[s_rl_state], (unsigned)s_rl_cmd[0], s_rl_cmd[2], s_rl_cmd[3],
+                          s_rl_cmd[4], s_rl_cmd[5], s_rl_wr_data_sent, s_scan_long_dl,
+                          s_rl_wr_data_t_us ? (long long)(rl_now_us() - s_rl_wr_data_t_us) : -1LL, (unsigned)s_scan_aborted);
+            }
+        }
         if (re == RE_MEDIA) s_rl_g3_abort++;   /* P1062: RE_MEDIA は 'D'/'d' 処理の WAIT_W 打切りからのみ */
         s_rl_fmt1_inflight = 0;                /* P1064: spent はそのまま */
         s_rl_wr_latched_off = 1;
@@ -3954,14 +4387,29 @@ static uint8_t rl_supply_byte(void)
     return b;
 }
 
+/* P1206(C-4、D-1): WRITE DATA の受付上限(モード別)。dryrun=FU_WR_COLLECT_N_MAX(観測のため N≤6 を全部収集)、
+ * normal=FU_WR_DEV_N_MAX(既定 6。N=5 は case 5 で別に除外)、wponly・write(1)・armed=3(用途が N=3 の照合表・柵に限られる) */
+static uint32_t rl_wr_n_max(void)
+{
+    return s_rl_write_mode == WRM_DRYRUN ? FU_WR_COLLECT_N_MAX : (s_rl_write_mode == WRM_NORMAL ? FU_WR_DEV_N_MAX : 3u);
+}
+
 /* P1031: WRITE DATA dryrun の収集開始(装置へは何も送らない) */
 static void rl_collect_begin(void)
 {
     const uint8_t* p = s_rl_cmd;   /* [0]cmd [1]US/HD [2]C [3]H [4]R [5]N [6]EOT [7]GPL [8]DTL */
-    p1100_begin(0);   /* P1100: 早期 return が無いので先頭で記録してよい */
+    /* P1206(C-5): 収集長が収集バッファに収まらなければ収集しない(受付 rl_wr_n_max() で N≤FU_WR_COLLECT_N_MAX を確認済みなので
+     * 到達しない縮退。配列外書込みを構造的に起こさないための二重化)。シフト量の未定義動作を避けるため N を先に見る。
+     * P1100 の記録(p1100_begin)より前に置く(縮退ケースで active を立てない) */
+    if (p[5] > FU_WR_COLLECT_N_MAX || (128u << p[5]) > WR_BUF_CAP) {
+        s_rl_wr_cap_refused++;
+        rl_refuse(1, "wr_n_too_large");
+        return;
+    }
+    p1100_begin(0);   /* P1100: 上の縮退ケース以外に早期 return は無い */
     s_rl_wrcollect_begin++;
     s_rl_wrcollect_pos = 0;
-    s_rl_wrcollect_n = 128u << p[5];   /* p[5]<=3 を確認済み(WR_BUF_CAP 以内) */
+    s_rl_wrcollect_n = 128u << p[5];   /* 上で WR_BUF_CAP 以内を確認済み */
     s_rl_wrcollect_f0 = g_mx68k_frame_num;
     s_rl_wrcollect_mar0_valid = 0;
     /* P1032: wponly の送信前検査で使う(収集数・世代・'D'受信の照合元) */
@@ -4007,7 +4455,7 @@ static void rl_fmt_collect_begin(void)
      * normal の 'W' 受理ゲート(rl_nm_unit_unchanged)が直前の WRITE DATA 収集時の古い値と比較しないようにする */
     s_rl_wr_ue_begin[p[1] & 3u] = s_nm_ue[p[1] & 3u];
     s_rl_wr_is_format = 1;
-    if (s_rl_write_mode == WRM_DRYRUN && s_rl_fmt_lines < FU_LOG_LIMIT) {
+    if (s_rl_write_mode == WRM_DRYRUN && s_rl_fmt_lines < FU_AR_LOG_LIMIT) {
         s_rl_fmt_lines++;
         debug_log(P1063_TAG " begin f=%d cmd=0x%02x hd_us=0x%02x us_mx=0x%02x N=%u SC=%u GPL=0x%02x D=0x%02x expect=%u"
                   " MTC=0x%04x MAR=0x%06x OCR=0x%02x CSR=0x%02x n=%u\n",
@@ -4024,30 +4472,38 @@ static void rl_fmt_collect_begin(void)
 static void rl_fmt_dryrun_complete(void)
 {
     uint32_t n = s_rl_wrcollect_pos;
-    if (s_rl_fmt_lines < FU_LOG_LIMIT) {
-        char dh[2 * WR_BUF_CAP + 8];
-        char ids[WR_BUF_CAP / 4u * 16u + 8];
+    if (s_rl_fmt_lines < FU_AR_LOG_LIMIT) {
+        char dh[2 * FU_FMT_LOG_CAP + 8];              /* P1206(C-3): WR_BUF_CAP から切り離す(表示は従来どおり最大 1024B) */
+        char ids[FU_FMT_LOG_CAP / 4u * 16u + 8];
         size_t o = 0;
         s_rl_fmt_lines++;
-        rl_hex(dh, sizeof(dh), s_rl_wrcollect_buf, n, WR_BUF_CAP);
+        rl_hex(dh, sizeof(dh), s_rl_wrcollect_buf, n, FU_FMT_LOG_CAP);
         ids[0] = '\0';
         for (uint32_t i = 0; i + 4u <= n && o + 16u < sizeof(ids); i += 4u)
             o += (size_t)snprintf(ids + o, sizeof(ids) - o, "%s%u/%u/%u/%u", i ? "," : "",
                                   s_rl_wrcollect_buf[i], s_rl_wrcollect_buf[i + 1], s_rl_wrcollect_buf[i + 2],
                                   s_rl_wrcollect_buf[i + 3]);
+        /* P1205(C-12、F-S2): 本番経路と同じ関数・同じ受理表で全行と照合した結果を sent=0 の後ろへ出す(ログのみ。dryrun の
+         * 判定・合成リザルト・送受信は変えない。走行状態を持たないので候補は常に全行)。この予算ブロックの中でだけ呼ぶ */
+        uint32_t dpm = 0, didm = 0;
+        uint8_t dc = n >= 1u ? s_rl_wrcollect_buf[0] : 0xFFu, dhd = (uint8_t)((s_rl_cmd[1] >> 2) & 1u);
+        rl_nmf_rows_match(NMF_ROWS_ALL, s_rl_cmd_n, s_rl_cmd, s_rl_wrcollect_buf, n, dc, dhd, &dpm, &didm);
+        char drn[NMF_ROW_N * 6 + 8];
+        rl_nmf_rows_name(dpm & didm, drn, sizeof(drn));
         debug_log(P1063_TAG " done f=%d got=%u expect=%u frames=%d MAR0_valid=%d MAR0=0x%06x MTC0=0x%04x OCR0=0x%02x"
-                  " CSR0=0x%02x MAR_now=0x%06x MTC_now=0x%04x data_fnv=0x%08x data_hex=%s ids_chrn=%s sent=0\n",
+                  " CSR0=0x%02x MAR_now=0x%06x MTC_now=0x%04x data_fnv=0x%08x data_hex=%s ids_chrn=%s sent=0"
+                  " pm=0x%x idm=0x%x rows=0x%x row=%s\n",
                   g_mx68k_frame_num, (unsigned)n, (unsigned)s_rl_wrcollect_n, g_mx68k_frame_num - s_rl_wrcollect_f0,
                   s_rl_wrcollect_mar0_valid, (unsigned)s_rl_wrcollect_mar0, (unsigned)s_rl_wrcollect_mtc0,
                   (unsigned)s_rl_wrcollect_ocr0, (unsigned)s_rl_wrcollect_csr0,
                   (unsigned)(DMA[0].MAR & 0xFFFFFFu), (unsigned)DMA[0].MTC,
-                  (unsigned)rl_fnv(s_rl_wrcollect_buf, n), dh, ids);
+                  (unsigned)rl_fnv(s_rl_wrcollect_buf, n), dh, ids, (unsigned)dpm, (unsigned)didm, (unsigned)(dpm & didm), drn);
     }
     uint8_t res[FU_RESULT_LEN] = { 0 };
     res[0] = (uint8_t)(s_rl_cmd[1] & 0x07u);
     res[6] = s_rl_cmd[2];
     res[0] = p955_st_dev_to_mx(res[0]);   /* s_rl_cmd[1] は rl_start で装置座標へ変換済み */
-    if (s_rl_fmt_lines < FU_LOG_LIMIT) {
+    if (s_rl_fmt_lines < FU_AR_LOG_LIMIT) {
         s_rl_fmt_lines++;
         debug_log(P1063_TAG " result f=%d res=%02X %02X %02X %02X %02X %02X %02X n=%u\n", g_mx68k_frame_num,
                   res[0], res[1], res[2], res[3], res[4], res[5], res[6], (unsigned)s_rl_fmt_dryrun_n);
@@ -4113,6 +4569,7 @@ static int rl_wr_sds_fresh(uint8_t* st3, rl_wr_sds_log_t* lg)
 static void rl_wr_fail_unknown(const char* outcome)
 {
     s_rl_fmt1_inflight = 0;   /* P1064: spent はそのまま */
+    if (s_scan_inflight) { s_scan_inflight = 0; s_scan_aborted++; }   /* P1206(C-16): SCAN も同じく状態不明でラッチ */
     s_rl_wr_latched_off = 1;
     s_rl_bringup_valid = 0;
     rl_rebringup_arm("send_fail");   /* P1087(D) */
@@ -4126,6 +4583,17 @@ static void rl_wr_fail_unknown(const char* outcome)
 /* P1032: 書込みコマンド(MTC設定+コマンド9B)を1回の port1 送信で送る。tx = B0 <n&FF> B1 <n>>8> 83 c0 … 83 c8 */
 static int rl_send_write_cmd(uint32_t n)
 {
+    /* P1206(C-14 (ii)): 送信側の上限ゲート。WRITE DATA/WRITE DELETED で 128<<FU_WR_DEV_N_MAX を超えるデータ長のコマンドは
+     * 装置へ送らない(case 5 の受付・C-14 (i) とは独立に、単独で守る)。-1 は呼出し元で「未接続=何も届いていない」として
+     * NW 合成に倒れ、s_rl_wr_sends は増えない。FORMAT(0x0D)の n は ≤1020 なので対象外 */
+    {
+        /* P1206(C-16): SCAN 群(0x11/0x19/0x1D)にも同じ上限を掛ける(SCAN もデータを port2 で装置へ送る) */
+        uint8_t c1n = s_rl_cmd[0] & 0x1Fu;
+        if ((c1n == 5u || c1n == 9u || c1n == 0x11u || c1n == 0x19u || c1n == 0x1Du) && n > (128u << FU_WR_DEV_N_MAX)) {
+            s_rl_wr_ndev_cmd_refused++;
+            return -1;
+        }
+    }
     /* P1123(最終アサーション、I-1): 強制READY中(または解除保留中)は書込み系を装置へ送らない。通常は入口の解除(S-2)で
      * 成立しないので wr_while_high は常に0のはず。-1 は呼出し元3箇所とも「未接続=何も届いていない」として合成エラーへ倒し、
      * データ相('W' 応答)へは進まない */
@@ -4713,6 +5181,7 @@ static void rl_wr_enter_wait_w(uint32_t n)
     s_rl_wr_res_msr_n = 0;
     s_rl_wr_res_polls = 0;
     s_rl_wr_res_last_poll_us = 0;
+    s_rl_wr_data_t_us = 0; s_rl_wr_w_t_us = 0; s_rl_wr_c_t_us = 0;   /* P1206(HY-5): 'w' 待ちの計測を新サイクル用にリセット */
     s_rl_state = RL_WR_WAIT_W;   /* 割込みは発行しない(ゲストは MSR=0x10 を見て割込み待ち) */
 }
 
@@ -4723,6 +5192,14 @@ static void rl_wr_try_send(void)
     uint32_t expect = 128u << p[5];
     int64_t t0 = rl_now_us();
     s_rl_wr_checks++;
+    /* P1206(C-14 (i)): 送信側の上限ゲート。上限定数 FU_WR_DEV_N_MAX を超える N の WRITE DATA は、装置への問合せ(port2 の読み切り・
+     * 強制 READY 解除・検証 READ ID・SDS・同期 SEEK)を一切せずに NW で拒否する(case 5 の受付とは独立に、単独で守る) */
+    if ((p[0] & 0x1Fu) == 5u && p[5] > FU_WR_DEV_N_MAX) {
+        s_rl_wr_ndev_refused++;
+        rl_2ht_wr_unsent("refused_n_dev");   /* P1206(C-13、K-4): 早期 return で「送らなかった」を漏らさない */
+        rl_refuse(1, "refused_n_dev");
+        return;
+    }
     /* P1037(Fable5 M1): armed は判定の前に port2 を読み切り、未読の 'D'/'d'/'W' 等を先に処理する。
      * s_rl_d_events・USB世代・ラッチは最後に rl_poll() が走った時点の値でしかなく、rl_poll() は通常 rl_tick()(フレーム毎)
      * からしか呼ばれないため、到着済み・未読の 'D' が層(1)「武装後の 'D' で永久停止」をすり抜ける窓を閉じる。
@@ -4742,18 +5219,26 @@ static void rl_wr_try_send(void)
         }
         if (s_rl_ar_armed && mx68k_floppyu_usb_generation() != s_rl_ar_arm_gen) rl_ar_disarm("gen_changed");
     }
+    /* P1206(C-13、U-8 α): 2HT 走行の最終トラックの R=2 を MX 側の理由で送らなかった盤(同じユニット・同じ ue)への後続の書込みを、
+     * 装置へ送らずに NW で拒否する。判定は読み切りの後(未読の 'D' による ue の前進=盤交換の解除を先に反映する) */
+    if (is_nm && rl_2ht_tail_blocks() && !rl_2ht_tail_match()) {   /* 欠けた R=2 の再送は通す(Fable5 D-1) */
+        rl_2ht_log("tail_refuse", "refused_2ht_tail", "refused_2ht_tail");
+        rl_refuse(1, "refused_2ht_tail");
+        return;
+    }
     /* P1123(S-2): 装置への最初の問合せ(検査10の検証 READ ID・非キャッシュ SDS・同期 SEEK)より前に、強制READYを解除して
      * Ready 変化割込みを装置内で排出する(送信前検査の ST3 RY・高速モードの SDS キャッシュ・検証 READ ID を実 Ready 下で評価する)。
      * rl_nmf_verify も入口で同じ判定を持つが、順序を決定的にするため外側で先に行う。不成立なら装置へ一切送らず NW で拒否 */
     if (!rl_fr_wr_entry("wr")) {
         s_fr_ref_wr++;
         rl_fr_log("refuse", "fr_release_fail", "site=wr decision=refused_fr_release_fail");
+        rl_2ht_wr_unsent("refused_fr_release_fail");   /* P1206(C-13) */
         rl_synth_err(0x02u, 1);
         rl_raise_int();
         return;
     }
     /* 検査10(P1067、normal のみ): normal FORMAT の検証予約が残っていれば、この書込みを装置へ送る前に先に検証する
-     * (最終トラック C76H1 の検証が後続の SEEK に依存するため)。ユニットを問わない。同期手順(rl_wr_sync_*)より前に
+     * (最終トラック[STD 行は C76H1、9SC 行は C79H1]の検証が後続の SEEK に依存するため)。ユニットを問わない。同期手順(rl_wr_sync_*)より前に
      * 評価し、以下の検査(c3・c9 等)は検証の後の状態で評価する。検証が ok でなければ停止済み(rl_nmf_halt)で、この書込みは拒否 */
     int c10 = 1;
     if (is_nm && s_nmf_verify_pending) c10 = rl_nmf_verify(NMF_VSRC_WRITE, NULL);
@@ -4808,7 +5293,19 @@ static void rl_wr_try_send(void)
     int nm_time_reset = nm_same && (nm_now - s_nm_loop_t_us) > (int64_t)FU_WR_LOOP_RESET_MS * 1000;
     uint32_t loop_next = (nm_same && !nm_time_reset) ? s_nm_loop_cnt + 1u : 1u;
     int c9 = loop_next <= FU_WR_LOOP_MAX;
-    int cn = !is_nm || (nm_unit && nm_ft && c9 && ar_drained && c10);
+    /* P1206(C-17): 直近の表でキー+データ FNV が一致する項目を探し、この書込みを送れば何回目かを求める(c1 不成立=データ長が
+     * 揃わない書込みは送らないので表を引かない)。nm_lblk は C-17 の発火で止めたユニット・盤への書込みか(ue が進めば解除)。
+     * P1206(C-17b): 前回+1 にするのは、窓内で、かつ項目の ep がそのユニットの現在の進捗カウンタと等しいときだけ。表の更新
+     * (送った後)も、ここで求めた lt_next・lt_prog をそのまま使う(判定と更新で同じ値) */
+    uint32_t nm_fnv = c1 ? rl_fnv(s_rl_wrcollect_buf, n) : 0u;
+    int lt_i = (is_nm && c1) ? rl_nm_lt_find(nm_key, nm_fnv) : -1;
+    int lt_win = lt_i >= 0 && (nm_now - s_nm_lt[lt_i].t_us) <= (int64_t)FU_WR_LOOP_RESET_MS * 1000;
+    int lt_ep_eq = lt_i >= 0 && s_nm_lt[lt_i].ep == s_nm_lt_epoch[us_dev & 3u];
+    int lt_prog = lt_win && !lt_ep_eq;          /* 窓内で一致したが、間に同じユニットへの新しい内容の書込みがあった */
+    uint32_t lt_next = (lt_win && lt_ep_eq) ? s_nm_lt[lt_i].cnt + 1u : 1u;
+    int c17 = lt_next <= FU_WR_LOOP_MAX;
+    int nm_lblk = is_nm && rl_nm_lblk_blocks(us_dev);
+    int cn = !is_nm || (nm_unit && nm_ft && c9 && c17 && !nm_lblk && ar_drained && c10);
     /* 検査5: 非キャッシュ SDS。検査1〜4(mode1 は検査6も、armed は検査7も、normal は検査8・9・G-FT も)が全て成立したときだけ
      * 装置へ問い合わせる。柵が不成立なら装置へ一切問い合わせない */
     rl_wr_sds_log_t lg;
@@ -4820,7 +5317,11 @@ static void rl_wr_try_send(void)
      * 非キャッシュ SDS(装置キャッシュの flush 契機)を送らず MX 内の SDS キャッシュ値を有効期間を問わず使う。
      * cf_first==1(SEEK/RECAL/READ の直後=装置キャッシュは空)とキャッシュ無しのときは従来どおり非キャッシュ SDS を送り、
      * その鮮度のある結果をキャッシュへ記録する(以後のキャッシュ経路の書込みで使う)。判定式・拒否理由分類は不変 */
-    int nm_fast = is_nm && s_nm_fast;
+    /* P1206(C-7、U-9 A): N>3 は高速モードでも同期経路(非キャッシュ SDS・同期 SEEK)にする。ファームは N>3 の WRITE を書込み
+     * キャッシュへ入れず実 FDC へ直送し、直送後に保留中の書込みを捨てる(app.c 0.81 の 1593-1595、満杯時以外は1バイト目で flush
+     * しない 2141-2142)。同期 SEEK で先に flush させて、保留中の N≤3 の書込みの消失を防ぐ */
+    int nm_fast = is_nm && s_nm_fast && p[5] <= 3u;
+    if (is_nm && s_nm_fast && p[5] > 3u) s_nm_fast_bign_sync++;
     if (c1 && c2 && c3 && c4 && c6 && c7 && cn) {
         uint8_t key = s_rl_cmd[1] & 7u;
         if (nm_fast && !s_rl_cf_first && s_rl_sds_valid[key]) {
@@ -4844,7 +5345,8 @@ static void rl_wr_try_send(void)
     uint8_t want_a = (uint8_t)(0x20u | (s_rl_cmd[1] & 7u));   /* P1037 armed: FT=0・WP=0・RY=1・US/HD一致 */
     int send;
     if (is_nm)          /* P1053 normal(armed と同じ ST3 等式: FT=0・WP=0・RY=1・US/HD一致) */
-        send = c1 && c2 && c3 && c4 && nm_ft && c9 && nm_unit && ar_drained && c10 && sds_ok && ((st3 & 0xE7u) == want_a);
+        send = c1 && c2 && c3 && c4 && nm_ft && c9 && c17 && !nm_lblk && nm_unit && ar_drained && c10 && sds_ok &&
+               ((st3 & 0xE7u) == want_a);
     else if (is_ar)     /* P1037 armed(WP=1 のディスクへは送らない。マスク 0xE7 で WP を見る) */
         send = c1 && c2 && c3 && c4 && c7 && sds_ok && ((st3 & 0xE7u) == want_a);
     else if (!is_w1)    /* wponly: 送信判断はこの単一の正論理等式のみ(FT=0・WP=1・RY=1・US/HD一致。T0/TS は問わない) */
@@ -4877,8 +5379,23 @@ static void rl_wr_try_send(void)
         else if (s_nm_st != NM_ST_I)           { reason = "refused_attr_hold";  s_nm_ref_attr_hold++; }   /* P1055: 判別保留中 */
         else if (!nm_unch)                     { reason = "refused_unit_changed"; s_nm_ref_unit_changed++; }
         else if (!nm_ft)                       { reason = "refused_first_xfer"; s_nm_ref_first_xfer++; }
+        /* P1206(C-17、U-13 (a)): 発火後のユニット・盤への書込みは refused_loop(全体ラッチは立てない)。!c9 より前に置く
+         * (!c9 は rl_nm_latch("loop") の副作用を持つ。止めた盤への同一キー再書込みで全体ラッチへ格上げしない) */
+        else if (nm_lblk)                      { reason = "refused_loop";       s_nm_ref_loop++; s_nm_lblk_refused++; }
         else if (!c9)                        { reason = "refused_loop";       s_nm_ref_loop++; s_nm_loop_trip++;
                                                  rl_nm_latch("loop"); }
+        else if (!c17) {                       /* P1206(C-17): 交互の周期を含む同一内容の再書込みが上限を超えた */
+            reason = "refused_loop"; s_nm_ref_loop++; s_nm_lt_trip++;
+            s_nm_lblk_valid[us_dev] = 1;
+            s_nm_lblk_ue[us_dev] = s_nm_ue[us_dev];
+            char lts[FU_WR_LOOP_TBL * 96 + 8];
+            rl_nm_lt_str(lts, sizeof(lts), nm_now);
+            debug_log(P1206_LOOP_TAG " trip f=%d unit=%u C=%u H=%u R=%u N=%u fnv=0x%08x cnt_next=%u/%u idx=%d blk_ue=%u"
+                      " reset_ms=%d trip_n=%u epoch=%u tbl=%s\n",
+                      g_mx68k_frame_num, (unsigned)us_dev, p[2], p[3], p[4], p[5], (unsigned)nm_fnv, (unsigned)lt_next,
+                      (unsigned)FU_WR_LOOP_MAX, lt_i, (unsigned)s_nm_lblk_ue[us_dev], (int)FU_WR_LOOP_RESET_MS,
+                      (unsigned)s_nm_lt_trip, (unsigned)s_nm_lt_epoch[us_dev & 3u], lts);
+        }
         else if (!ar_drained)                  { reason = "refused_drain";      s_nm_ref_drain++; }
         else if (!(c1 && c2 && c3) || !sds_ok) { reason = "refused_unknown";    s_nm_ref_unknown++; s_rl_wr_ref_unknown++; }
         else if (st3 & ST3_WP)                 { reason = "refused_wp";         s_nm_ref_wp++; }
@@ -5025,6 +5542,7 @@ static void rl_wr_try_send(void)
     sl.msr_ret = -9;
     if (!send) {
         if (is_sync) rl_sync_log(&sl, reason, "no_sync", would, cf_first0, cf_cmd0, -9);
+        rl_2ht_wr_unsent(reason);   /* P1206(C-13) */
         rl_synth_err(0x02u, 1);
         rl_raise_int();
         return;
@@ -5040,6 +5558,7 @@ static void rl_wr_try_send(void)
             s_rl_ar_cur_valid = 0;
             if (is_nm) s_nm_sy_fail_pending = 1;
             rl_sync_log(&sl, reason, "sync_refused", would, cf_first0, cf_cmd0, -9);
+            rl_2ht_wr_unsent("sync_refused");   /* P1206(C-13): send 判定は成立したが装置へは送っていない */
             rl_synth_err(0x02u, 1);
             rl_raise_int();
             return;
@@ -5049,6 +5568,21 @@ static void rl_wr_try_send(void)
     s_rl_wr_wp_at_send = (st3 & ST3_WP) ? 1 : 0;   /* P1035: classify の期待値選択用(wponly では等式上常に1) */
     int r = rl_send_write_cmd(n);
     if (r != -1) s_rl_last_io_frame[s_rl_us_mx & 3u] = g_mx68k_frame_num;   /* P1092: 表示用 */
+    /* P1206(C-13): wexp の WRITE を装置へ送った(送信途中失敗 -2/-3 を含む)時点で記録を消す。結果の成否は問わない */
+    if (r != -1 && rl_2ht_wexp_match()) {
+        s_nmf_2ht_wexp_clr_n++;
+        rl_2ht_log("wexp clear", "sent", "-");
+        s_nmf_2ht_wexp_valid = 0;
+    } else if (r == -1) {
+        rl_2ht_wr_unsent("send_not_connected");
+    } else if (rl_2ht_tail_match()) {
+        /* Fable5 D-1: 欠けていた最終トラックの R=2 を装置へ送れた(送信途中失敗 -2/-3 を含む)。tail_block を解く */
+        rl_2ht_log("tail_release", "resent", "-");
+        s_nmf_2ht_tail_valid = 0;
+    } else if (s_nmf_2ht_wexp_valid && s_nmf_2ht_wexp_last) {
+        /* 最終トラックの記録が残ったまま別の CHRN の WRITE を送った(K-1: 拒否しない、ログだけ) */
+        rl_2ht_log("wexp skip", "other_chrn", "-");
+    }
     if (is_nm && r != -1) {
         /* P1053: 装置へ書込みコマンドを送った(送信途中失敗 -2/-3 を含む)時点でだけ連続検知のキーと回数を更新する */
         if (nm_time_reset) s_nm_loop_time_reset++;
@@ -5057,6 +5591,28 @@ static void rl_wr_try_send(void)
         s_nm_loop_valid = 1;
         s_nm_loop_t_us = rl_now_us();
         if (s_nm_loop_cnt > s_nm_loop_cnt_max) s_nm_loop_cnt_max = s_nm_loop_cnt;
+        /* P1206(C-17): 同じ時点で表を更新する(一致項目があれば回数を lt_next に、無ければ空き/最も古い項目を置き換えて1)。
+         * P1206(C-17b): 一致の無い書込み(新しい内容)はそのユニットの進捗カウンタを1増やしてから入れる。項目の ep は現在の
+         * 進捗カウンタへ揃える(一致した書込みも同じ) */
+        {
+            int li = lt_i;
+            if (lt_prog) s_nm_lt_prog_reset++;
+            if (li < 0) {
+                s_nm_lt_epoch[us_dev & 3u]++;
+                li = 0;
+                for (uint32_t i = 0; i < FU_WR_LOOP_TBL; i++) {
+                    if (!s_nm_lt[i].valid) { li = (int)i; break; }
+                    if (s_nm_lt[i].t_us < s_nm_lt[li].t_us) li = (int)i;
+                }
+                s_nm_lt[li].valid = 1;
+                memcpy(s_nm_lt[li].key, nm_key, 5);
+                s_nm_lt[li].fnv = nm_fnv;
+            }
+            s_nm_lt[li].cnt = lt_next;
+            s_nm_lt[li].ep = s_nm_lt_epoch[us_dev & 3u];
+            s_nm_lt[li].t_us = rl_now_us();
+            if (lt_next > s_nm_lt_cnt_max) s_nm_lt_cnt_max = lt_next;
+        }
         /* 照合表の記録先。エポックは収集開始時(送信判定 c3 で現在値と一致を確認済み)の値 */
         s_nm_cur_valid = 1;
         s_nm_cur_us = us_dev;
@@ -5087,10 +5643,131 @@ static void rl_wr_try_send(void)
     rl_wr_enter_wait_w(n);
 }
 
+/* P1206(C-16): SCAN の拒否(受付前・送信前とも)。理由別に数え、[P1206-SCAN] refuse 行(DMAC CH0 の MTC・CSR の生値つき)を
+ * 出してから、従来の SCAN 拒否と同じ形の合成異常終了(rl_refuse(0)=ST0 0x40|US・ST1 0・CHRN エコー)をゲストへ返す。
+ * 送信前の拒否は装置へ SCAN を送っていない(SDS だけは送った場合がある) */
+static void rl_scan_refuse(int code)
+{
+    s_scan_ref[code]++;
+    if (s_scan_lines < FU_AR_LOG_LIMIT) {
+        s_scan_lines++;
+        debug_log(P1206_SCAN_TAG " refuse f=%d reason=%s cmd=0x%02x us_dev=%u C=%u H=%u R=%u N=%u EOT=%u mode=%d MTC=0x%04x"
+                  " CSR=0x%02x OCR=0x%02x mtc_begin=0x%04x collected=%u refused_n=%u\n",
+                  g_mx68k_frame_num, SCR_NAME[code], (unsigned)s_rl_cmd[0], (unsigned)(s_rl_cmd[1] & 3u), s_rl_cmd[2], s_rl_cmd[3],
+                  s_rl_cmd[4], s_rl_cmd[5], s_rl_cmd[6], s_rl_write_mode, (unsigned)DMA[0].MTC, (unsigned)DMA[0].CSR,
+                  (unsigned)DMA[0].OCR, (unsigned)s_rl_wr_mtc_begin, (unsigned)s_rl_wrcollect_pos, (unsigned)s_scan_ref[code]);
+    }
+    rl_refuse(0, SCR_NAME[code]);
+}
+
+/* P1206(C-16): SCAN の送信前検査と送信(全ゲート判定表・第10版の順)。WRITE DATA の rl_wr_try_send と違う点は、c9・C-17 の表・
+ * wexp・tail_block・許可ユニット(nm_unit)を掛けない、SDS は高速モードでも常に非キャッシュ、ST3 は WP を見ない(マスク 0xA7、
+ * FT=0・RY=1・US/HD 一致)、同期 SEEK を出さない(PCN 記録を消さない。ファームは SCAN の1バイト目で書込みキャッシュを flush する、
+ * app.c 0.81 の 2140-2149)、照合カーソル・ループ表・cf モデル・送信回数を触らない。C-14 (i)(ii)(iii) は SCAN にも掛ける */
+static void rl_scan_try_send(void)
+{
+    const uint8_t* p = s_rl_cmd;
+    uint32_t n = s_rl_wrcollect_pos;
+    uint32_t expect = 128u << p[5];   /* 受付(rl_exec)で N≤FU_WR_DEV_N_MAX を確認済み */
+    int64_t t0 = rl_now_us();
+    s_scan_checks++;
+    /* C-14 (i): 上限定数を超える N は装置へ一切問い合わせずに拒否(受付とは独立に、単独で守る) */
+    if (p[5] > FU_WR_DEV_N_MAX) { rl_scan_refuse(SCR_N_DEV); return; }
+    /* 判定の前に port2 を読み切る(未読の 'D'/'d' を先に処理し、c3 と 'W' 受理 G4 に反映する。WRITE と同じ) */
+    int ar_drained = 1;
+    {
+        int st_before = s_rl_state;
+        if (s_rl_in_poll) ar_drained = 0;
+        else {
+            rl_poll_g14("rl_scan_try_send");
+            if (s_rl_state != st_before) ar_drained = 0;
+        }
+    }
+    /* 強制 READY の解除(P1123 S-2、装置への最初の問合せより前) */
+    if (!rl_fr_wr_entry("scan")) {
+        s_fr_ref_wr++;
+        rl_fr_log("refuse", "fr_release_fail", "site=scan decision=refused_fr_release_fail");
+        rl_scan_refuse(SCR_FR_REL);
+        return;
+    }
+    /* c10: FORMAT の検証予約が残っていれば先に検証する(検証 READ ID と SCAN を装置で重ねない)。ok でなければ拒否 */
+    int c10 = 1;
+    if (s_nmf_verify_pending) c10 = rl_nmf_verify(NMF_VSRC_WRITE, NULL);
+    uint8_t us_dev = p[1] & 3u;
+    int c1 = (n == s_rl_wrcollect_n) && (n == expect) && (n == (uint32_t)s_rl_wr_mtc_begin);
+    int c2 = (s_rl_wrcollect_mar0_valid == 1) && ((s_rl_wrcollect_ocr0 & 0x80u) == 0u);
+    int relay = rl_relay_ok();
+    uint32_t gen_now = mx68k_floppyu_usb_generation();
+    int nm_unch = rl_nm_unit_unchanged(us_dev);
+    int c3 = relay && (gen_now == s_rl_wr_gen_begin) && nm_unch;
+    int latched = s_rl_wr_latched_off;
+    int ulatched = (s_nm_unit_latch_mask >> us_dev) & 1u;
+    int c4 = !latched && !ulatched;
+    int nm_ft = rl_ft_ok(gen_now);
+    int pre = c1 && c2 && c3 && c4 && nm_ft && ar_drained && c10;
+    rl_wr_sds_log_t lg;
+    memset(&lg, 0, sizeof(lg));
+    lg.ret_tx = -9; lg.ret_st3 = -9; lg.ret_post = -9; lg.fail = "skipped";
+    uint8_t st3 = 0;
+    int sds_ok = 0;
+    if (pre) sds_ok = rl_wr_sds_fresh(&st3, &lg);   /* 高速モードでも非キャッシュ(C-7 と同じ考え) */
+    uint8_t want = (uint8_t)(0x20u | (p[1] & 7u));
+    int send = pre && sds_ok && ((st3 & 0xA7u) == want);
+    if (sds_ok && !(st3 & ST3_RY)) {   /* 当該ユニットの ue を進める(WRITE と同じ。盤が抜かれた疑い) */
+        uint8_t was = rl_nm_open_mask();
+        rl_nm_fence_close(us_dev, NM_CL_RY0, 1, 1, was, NULL);
+    }
+    int code;
+    if (send)                              code = -1;
+    else if (!c10)                         code = SCR_VERIFY;
+    else if (sds_ok && !(st3 & ST3_RY))    code = SCR_NO_MEDIA;
+    else if (latched)                      code = SCR_LATCHED;
+    else if (ulatched)                     code = SCR_UNIT_LATCHED;
+    else if (s_nm_st != NM_ST_I)           code = SCR_ATTR_HOLD;
+    else if (!nm_unch)                     code = SCR_UNIT_CHANGED;
+    else if (!nm_ft)                       code = SCR_FIRST_XFER;
+    else if (!ar_drained)                  code = SCR_DRAIN;
+    else                                   code = SCR_UNKNOWN;   /* c1/c2/c3(リンク・世代)・SDS 不成立・FT=1・US/HD 不一致等 */
+    if (s_scan_lines < FU_AR_LOG_LIMIT) {
+        char ua[8];
+        s_scan_lines++;
+        if (s_nm_unit_state == 0)      snprintf(ua, sizeof(ua), "all");
+        else if (s_nm_unit_state == 1) snprintf(ua, sizeof(ua), "%d", s_nm_unit);
+        else                           snprintf(ua, sizeof(ua), "bad");
+        debug_log(P1206_SCAN_TAG " send f=%d decision=%s cmd=0x%02x us_dev=%u C=%u H=%u R=%u N=%u n=%u expect=%u mtc_begin=0x%04x"
+                  " c1=%d c2=%d relay=%d gen_begin=%u gen_now=%u unch=%d ue_begin=%u ue=%u st=%s c3=%d latched=%d ulatched=%d c4=%d"
+                  " ft=%d ft_src=%s drained=%d c10=%d allow_unit=%s nm_unit_applied=0 sds_ok=%d sds_fail=%s st3_dev=0x%02x"
+                  " want=0x%02x st3_masked=0x%02x RY=%d WP=%d FT=%d data_fnv=0x%08x us=%lld\n",
+                  g_mx68k_frame_num, send ? "sent" : SCR_NAME[code], (unsigned)p[0], (unsigned)us_dev, p[2], p[3], p[4], p[5],
+                  (unsigned)n, (unsigned)expect, (unsigned)s_rl_wr_mtc_begin, c1, c2, relay, (unsigned)s_rl_wr_gen_begin,
+                  (unsigned)gen_now, nm_unch, (unsigned)s_rl_wr_ue_begin[us_dev], (unsigned)s_nm_ue[us_dev], NM_ST_NAME[s_nm_st], c3,
+                  latched, ulatched, c4, nm_ft, FT_SRC_NAME[s_rl_ft_src], ar_drained, c10, ua, sds_ok, lg.fail, (unsigned)lg.st3,
+                  (unsigned)want, (unsigned)(lg.st3 & 0xA7u), (lg.st3 & ST3_RY) ? 1 : 0, (lg.st3 & ST3_WP) ? 1 : 0,
+                  (lg.st3 & ST3_FT) ? 1 : 0, (unsigned)rl_fnv(s_rl_wrcollect_buf, n), (long long)(rl_now_us() - t0));
+    }
+    if (!send) { rl_scan_refuse(code); return; }
+    s_rl_wr_wp_at_send = 0;   /* SCAN は WP を見ない(結果分類は SCAN 専用で、この値は使わない) */
+    int r = rl_send_write_cmd(n);   /* C-14 (ii) は rl_send_write_cmd の先頭(SCAN 群にも掛かる) */
+    if (r != -1) s_rl_last_io_frame[s_rl_us_mx & 3u] = g_mx68k_frame_num;   /* P1092: 表示用 */
+    if (r == -1) { rl_scan_refuse(SCR_NOT_CONN); return; }   /* 未接続: 何も届いていない */
+    if (r < 0) { rl_wr_fail_unknown("unknown_p1"); return; }   /* 送信途中で失敗し得る(rl_p1 内で故障停止済み) */
+    s_scan_sent++;
+    if (p[5] < 8u) s_scan_sent_n[p[5]]++;
+    s_scan_inflight = 1;
+    s_scan_long_dl = ((p[0] & 0x1Fu) == 0x11u) && p[5] <= 3u;
+    rl_wr_enter_wait_w(n);
+}
+
 /* P1032: 'W' 応答。呼出し側で4条件(状態=WR_WAIT_W・世代一致・未送信・'D'無し)を確認済み */
 static void rl_wr_send_data(void)
 {
     uint32_t n = s_rl_wr_n;
+    /* P1206(C-14 (iii)): 最後の砦。128<<FU_WR_DEV_N_MAX を超えるデータは port2 へ出さず、状態不明としてラッチする。
+     * 判定は s_rl_wr_data_sent を立てる前(FORMAT の ID 表は n≤1020 なので掛からない) */
+    if (n > (128u << FU_WR_DEV_N_MAX)) {
+        rl_wr_fail_unknown("send_cap");
+        return;
+    }
     s_rl_wr_p2buf[0] = FU_P2_DATA_START;
     memcpy(s_rl_wr_p2buf + 1, s_rl_wrcollect_buf, n);
     s_rl_wr_data_sent = 1;   /* 送信直前に立てる。戻り値に関わらず再送しない */
@@ -5110,6 +5787,7 @@ static void rl_wr_send_data(void)
         s_rl_wr_data_sent_n++;
         s_rl_state = RL_WR_WAIT_DONE;
         s_rl_wr_state_t_us = rl_now_us();
+        s_rl_wr_data_t_us = s_rl_wr_state_t_us;   /* P1206(HY-5): 'w' までの時間の起点 */
         return;
     }
     rl_wr_fail_unknown("unknown_p2");   /* -1/-2/-3/部分送信(-3 は通信層が teardown 投入済み) */
@@ -5729,7 +6407,7 @@ static int rl_nmf_verify(int trig, int* post_relay)
     size_t o = 0;
     int good = 1;
     uint32_t done = 0, c_total = 0, cc_total = 0;
-    uint8_t rmask = 0;
+    uint32_t rmask = 0;   /* P1205: SC≦FU_NMF_IDS_MAX(15)の被覆(表示のみ、判定には使わない) */
     /* P1132: K 形(装置が Idle に戻って整った 7B を返した: 手順全成立・all_same でない・IC∈{00,01}・US+HD 一致)の数と、
      * K 形でなかった最初の READ ID の理由(判定の順に fail → all_same → ic10/ic11 → ushd) */
     uint32_t nk = 0;
@@ -5745,9 +6423,12 @@ static int rl_nmf_verify(int trig, int* post_relay)
         c_total += lg.c;
         cc_total += lg.cc;
         const uint8_t* r = lg.res;
-        int ok_i = lg.res_valid && r[0] == (ushd & 7u) && r[1] == 0u && r[2] == 0u && r[3] == s_nmf_v_c &&
-                   r[4] == s_nmf_v_h && r[6] == 3u && r[5] >= 1u && r[5] <= 8u;
-        if (ok_i) rmask |= (uint8_t)(1u << (r[5] - 1u));
+        /* P1205(C-7): 各 READ ID の (C,H,R,N) が、送信時に一致した行(v_rows)の期待 ID 集合に属すること。
+         * STD 行では従来の式(C==v_c・H==v_h・N==3・1≦R≦8)と同値 */
+        uint32_t idx = 0;
+        int ok_i = lg.res_valid && r[0] == (ushd & 7u) && r[1] == 0u && r[2] == 0u &&
+                   rl_nmf_id_in_rows(s_nmf_v_rows, s_nmf_v_c, s_nmf_v_h, &r[3], &idx);
+        if (ok_i) rmask |= 1u << idx;
         else      good = 0;
         {
             const char* u = NULL;
@@ -5806,7 +6487,8 @@ static int rl_nmf_verify(int trig, int* post_relay)
     if (bo) good = 0;
     else    snprintf(bad_after, sizeof(bad_after), "-");
     uint32_t cover = 0;
-    for (uint32_t b = 0; b < 8u; b++) if ((rmask >> b) & 1u) cover++;
+    for (uint32_t b = 0; b < 32u; b++) if ((rmask >> b) & 1u) cover++;
+    uint32_t cover_den = rl_nmf_rows_sc(s_nmf_v_rows, s_nmf_v_c, s_nmf_v_h);   /* P1205: 一致行の SC(STD は 8) */
     if (good) s_nmf_verify_ok++; else s_nmf_verify_bad++;
     int pass = good && c_deficit_final == 0u;
     int completed = 0;
@@ -5818,17 +6500,21 @@ static int rl_nmf_verify(int trig, int* post_relay)
             debug_log(P1126_TAG " verify_ok f=%d k=%u tracks_ok=%u\n", g_mx68k_frame_num, (unsigned)s_nmf_v_k,
                       (unsigned)s_nmfb_tracks_ok);
         }
-        if (s_nmf_run_active && s_nmf_run_us == us && s_nmf_v_k == FU_NMF_LAST_POS) {   /* C76H1 の検証 ok で走行完走 */
+        /* P1205(C-8): 走行の完走位置(走行開始時に行から決めた s_nmf_run_last、STD=153=C76H1、9SC=159=C79H1)の検証 ok で完走 */
+        if (s_nmf_run_active && s_nmf_run_us == us && s_nmf_v_k == s_nmf_run_last) {
             s_nmf_run_active = 0;
             s_nmf_runs_completed++;
             completed = 1;
-            /* P1070(V-2): 完走記録。ue/gen は送信時の値(上の good 判定で現在値と不変を確認済み) */
-            s_nmf_ld_valid = 1;
-            s_nmf_ld_us = us;
-            s_nmf_ld_ue = s_nmf_v_ue;
-            s_nmf_ld_gen = s_nmf_v_gen;
-            s_nmf_ld_f = g_mx68k_frame_num;
-            s_nmf_ld_runs = s_nmf_runs_completed;
+            /* P1070(V-2): 完走記録。ue/gen は送信時の値(上の good 判定で現在値と不変を確認済み)。
+             * P1205: C77H0 吸収は STD 行の形式(FORMAT.X)の挙動なので、STD 行の走行の完走でだけ立てる */
+            if (s_nmf_run_rows & NMF_STD_BIT) {
+                s_nmf_ld_valid = 1;
+                s_nmf_ld_us = us;
+                s_nmf_ld_ue = s_nmf_v_ue;
+                s_nmf_ld_gen = s_nmf_v_gen;
+                s_nmf_ld_f = g_mx68k_frame_num;
+                s_nmf_ld_runs = s_nmf_runs_completed;
+            }
         }
     } else if (good) {
         rl_nmf_halt("verify_c_deficit");
@@ -5868,19 +6554,19 @@ static int rl_nmf_verify(int trig, int* post_relay)
     /* P1132: bad 行は走行を終わらせる事象で1走行に高々1行なので予算対象外(ok 行だけ予算を消費) */
     if (!good || s_nmf_v_lines < FU_AR_LOG_LIMIT) {
         if (good) s_nmf_v_lines++;
-        debug_log(P1067_TAG " verify f=%d verify=%s %s ushd=0x%02x n=%u rids=%s r_mask=0x%02x r_cover=%u/8"
+        debug_log(P1067_TAG " verify f=%d verify=%s %s ushd=0x%02x n=%u rids=%s r_mask=0x%02x r_cover=%u/%u v_rows=0x%x"
                   " c_total=%u cc_total=%u c_deficit=%u late_c_absorbed=%u late_cc_absorbed=%u c_deficit_final=%u"
                   " gen_after=%u rx_overflow=%d bad_after=%s post_relay=%d halt_after=%d chain_ok_after=%d tracks_ok=%u"
                   " runs=%u ok=%u bad=%u skipped=%u us=%lld nk=%u bad_class=%s bad_u_why=%s\n",
                   g_mx68k_frame_num, good ? "ok" : "bad", cond, (unsigned)ushd, (unsigned)done, all, (unsigned)rmask,
-                  (unsigned)cover, (unsigned)c_total, (unsigned)cc_total, (unsigned)c_deficit, (unsigned)late_c,
+                  (unsigned)cover, (unsigned)cover_den, (unsigned)s_nmf_v_rows, (unsigned)c_total, (unsigned)cc_total, (unsigned)c_deficit, (unsigned)late_c,
                   (unsigned)late_cc, (unsigned)c_deficit_final, (unsigned)gen_after, rx_ovf, bad_after, post, s_nmf_halt,
                   s_nmf_chain_ok, (unsigned)s_nmf_tracks_ok, (unsigned)s_nmf_verify_runs, (unsigned)s_nmf_verify_ok,
                   (unsigned)s_nmf_verify_bad, (unsigned)s_nmf_verify_skipped, (long long)(rl_now_us() - t0),
                   (unsigned)nk, bad_class, bad_u_why);
         if (completed)
             debug_log(P1067_TAG " run f=%d end=complete unit=%u tracks=%u runs_started=%u runs_completed=%u\n",
-                      g_mx68k_frame_num, (unsigned)us, (unsigned)(FU_NMF_LAST_POS + 1u), (unsigned)s_nmf_runs_started,
+                      g_mx68k_frame_num, (unsigned)us, (unsigned)(s_nmf_run_last + 1u), (unsigned)s_nmf_runs_started,
                       (unsigned)s_nmf_runs_completed);
     }
     return pass && post;
@@ -6047,9 +6733,9 @@ static void rl_nmf_try_send(void)
     uint8_t us = p[1] & 3u;
     uint8_t hd = (uint8_t)((p[1] >> 2) & 1u);
     uint8_t c = n >= 1u ? ids[0] : 0xFFu;
-    uint32_t k = 2u * (uint32_t)c + hd;   /* 走行内の位置(C0H0=0 … C76H1=153) */
-    char idh[2 * 32 + 8];
-    rl_hex(idh, sizeof(idh), ids, n, 32);
+    uint32_t k = 2u * (uint32_t)c + hd;   /* 走行内の位置(C0H0=0 … STD 行は C76H1=153、9SC 行は C79H1=159) */
+    char idh[2 * (FU_NMF_IDS_MAX * 4u) + 8];   /* P1205(C-12): 受理表の最大 SC(15)の ID 表 60B まで表示 */
+    rl_hex(idh, sizeof(idh), ids, n, FU_NMF_IDS_MAX * 4u);
     /* P1070: 入口での C77H0 の計数(Phase 0 拒否も含む分母) */
     int c77_in = (n >= 4u && c == FU_NMF_ABSORB_CYL && hd == 0u);
     if (c77_in) s_nmf_c77_seen++;
@@ -6078,6 +6764,20 @@ static void rl_nmf_try_send(void)
         rl_nmf_halt("blank_slice_end");
         z = NMF_REF_BLANK_SLICE_END;
     }
+    /* P1205(C-11b): 9SC 行の走行のスライス終端(hands-on H-1 用)。Phase 0 は ID 照合前なので、このトラックの一致行ではなく
+     * 走行開始時に採取した走行の行(s_nmf_run_rows)で判定する。STD 行を含む走行には効かない。停止側 */
+    else if (in_run_same && !(s_nmf_run_rows & NMF_STD_BIT) && s_nmf_9sc_slice_on && k > s_nmf_9sc_slice_k) {
+        rl_nmf_halt("9sc_slice_end");
+        z = NMF_REF_9SC_SLICE_END;
+    }
+    /* P1206(C-13): 2HT 走行の途中トラックで、直前の FORMAT の R=2 N=6 の WRITE が装置へ届かないまま(MX 側の拒否・受付前拒否・
+     * ゲストが書かなかった)次の FORMAT が来た。データ部の欠けた盤を完了表示まで進めないよう、装置へ触れずに拒否する
+     * (rl_nmf_refuse の既存規則で K 中断。走行の継続条件[直前トラックの検証 ok]は ID の存在しか見ないので、ここでしか止まらない) */
+    else if (s_nmf_2ht_wexp_valid && in_run_same) {
+        s_nmf_2ht_wexp_miss++;
+        rl_2ht_log("miss", "next_fmt", "refused_2ht_wr_missing");
+        z = NMF_REF_2HT_WR_MISSING;
+    }
     if (z >= 0) {
         if (ld) s_nmf_ld_exp_fmt++;
         if (c77_in) {
@@ -6088,12 +6788,16 @@ static void rl_nmf_try_send(void)
         }
         if (s_nmf_pre_lines < FU_AR_LOG_LIMIT) {
             s_nmf_pre_lines++;
+            char slice_s[16];
+            rl_nmf_slice_str(slice_s, sizeof(slice_s));
+            /* P1205: 行末へ run_rows・run_last・slice を追加(スライス終端の判定に使った生値) */
             debug_log(P1067_TAG " precheck f=%d phase=0 cmd=0x%02x hd_us=0x%02x us_mx=0x%02x unit=%u hd=%u n=%u ids=%s"
                       " track=%u,%u k=%d v0=%d halt=%d halt_why=%s partial=%d chain_ok=%d run_active=%d run_us=%u run_pos=%u"
-                      " latched=%d decision=%s\n",
+                      " latched=%d decision=%s run_rows=0x%x run_last=%u slice=%s\n",
                       g_mx68k_frame_num, p[0], p[1], (unsigned)s_rl_us_mx, (unsigned)us, (unsigned)hd, (unsigned)n, idh,
                       (unsigned)c, (unsigned)hd, (int)k, v0, s_nmf_halt, s_nmf_halt_why, s_nmf_partial, s_nmf_chain_ok,
-                      s_nmf_run_active, (unsigned)s_nmf_run_us, (unsigned)s_nmf_run_pos, s_rl_wr_latched_off, NMF_REF_NAME[z]);
+                      s_nmf_run_active, (unsigned)s_nmf_run_us, (unsigned)s_nmf_run_pos, s_rl_wr_latched_off, NMF_REF_NAME[z],
+                      (unsigned)s_nmf_run_rows, (unsigned)s_nmf_run_last, slice_s);
         }
         if (s_nmf_blank != NMFB_OFF) {
             rl_nmfb_pre_t g = { "0", k, c, hd, us, -1, -1, -1, s_rl_wr_latched_off, (int)((s_nm_unit_latch_mask >> us) & 1u),
@@ -6122,19 +6826,30 @@ static void rl_nmf_try_send(void)
     int a5b = blank ? rl_nmf_fence_term(1, us, k) : -1;   /* P1126: ログ用(ブランク無効時は評価しない) */
     int a5 = rl_nmf_fence_term(blank, us, k);             /* P1131: ブランク無効時は常に1(柵の撤去) */
     /* P1133(D-147): 埋め草 D(p[5])は検査しない(データ部の埋め値でトラック構造に影響しない。Inside X68000 p.409、
-       XEiJ+t/XM6t も無検査で中継)。GPL はトラック長に効くので標準値に固定 */
-    int a6 = (s_rl_cmd_n == 6u) && p[0] == 0x4Du && p[2] == 3u && p[3] == 8u && p[4] == 0x74u;
-    int a7 = (n == 32u);
-    for (uint32_t i = 0; a7 && i < 8u; i++)
-        if (ids[i * 4u] != c || ids[i * 4u + 1u] != hd || ids[i * 4u + 2u] != (uint8_t)(i + 1u) || ids[i * 4u + 3u] != 3u) a7 = 0;
+       XEiJ+t/XM6t も無検査で中継)。GPL はトラック長に効くので行の値に固定。
+     * P1205(C-3/C-4): a6/a7 を受理表の行一致へ置き換える。候補行 cand は、走行中の同ユニットなら走行開始時の行(行固定)、
+     * それ以外はブランク経路なら STD 行だけ(C-9)、通常は全行。pm=パラメータ一致行、idm=ID 表一致行を独立に求め、
+     * a6=pm≠0・a7=idm≠0(従来どおり互いに独立)、送ってよい行は rows=pm&idm(a67=rows≠0、同じ行に一致すること)。
+     * STD 行だけを考えれば a6/a7/a7c と拒否理由の順は従来と同値 */
+    int run_act = s_nmf_run_active;
+    /* P1206(C-2): 通常の走行外の候補は rl_nmf_rows_dev()(上限定数が 3 のビルドでは、スライス例外以外は 2HT 行を除く) */
+    uint32_t cand_rows = (run_act && us == s_nmf_run_us) ? s_nmf_run_rows : (blank ? NMF_STD_BIT : rl_nmf_rows_dev());
+    uint32_t pm = 0, idm = 0;
+    rl_nmf_rows_match(cand_rows, s_rl_cmd_n, p, ids, n, c, hd, &pm, &idm);
+    uint32_t rows = pm & idm;
+    int a6 = pm != 0u;
+    int a7 = idm != 0u;
+    int a67 = rows != 0u;
     /* P1126/P1127: ブランク経路はスライス範囲 k<=blp 限定(二重化)。blp は現在モードの終端と、走行中なら走行開始時の終端の小さい方。
-     * SLICE_END(走行開始時の値のみ)と比較対象が非対称なのは意図的で、a7c の上限が常に SLICE_END 以下になる安全側の二重化 */
+     * SLICE_END(走行開始時の値のみ)と比較対象が非対称なのは意図的で、a7c の上限が常に SLICE_END 以下になる安全側の二重化。
+     * P1205: 通常経路の上限は ID 表が一致した行(idm)の max_cyl の最小値(STD=76、9SC=79) */
     uint32_t blp = rl_nmfb_last_pos(s_nmf_blank);
     if (s_nmf_run_active && s_nmf_run_blank && s_nmf_run_blank_last < blp) blp = s_nmf_run_blank_last;
-    int a7c = blank ? (a7 && k <= blp) : (a7 && c <= FU_NMF_MAX_CYL);
+    int a7c = blank ? (a7 && k <= blp) : (a7 && c <= rl_nmf_rows_min_cyl(idm));
+    /* P1205(C-11a): 9SC スライスが不正値なら、9SC 行だけに一致する FORMAT は k=0 を含め送らない(装置非接触・停止なし) */
+    int a13 = !(s_nmf_9sc_slice_invalid && rows != 0u && !(rows & NMF_STD_BIT));
     int pcn_v = s_nmf_pcn_valid[us] && s_nmf_pcn_ue[us] == s_nm_ue[us] && s_nmf_pcn_gen[us] == gen_now;
     int a8 = pcn_v && s_nmf_pcn[us] == c;
-    int run_act = s_nmf_run_active;
     int other = run_act && us != s_nmf_run_us;
     uint32_t run_n = (s_nmf_ep_valid[us] && s_nmf_ep_ue[us] == s_nm_ue[us]) ? s_nmf_run_n[us] : 0u;
     int start_ok = !run_act && k == 0u && run_n < FU_NMF_RUNS_PER_EPOCH;
@@ -6143,15 +6858,22 @@ static void rl_nmf_try_send(void)
     int a10 = !s_rl_in_poll;
     /* P1126(G-FT): 最後の bringup 以降に転送群コマンドのリザルトを装置から受領済みであること
      * (WRITE ID が装置の「深いリセット後の最初の転送」になり FDC が SOFTWARE RESET される状態を避ける、TNB:app.c:2151-2160)。
-     * P1131: ブランク経路だけでなく通常経路にも適用する(交換後READ柵が暗黙に保証していた「書く前に READ のリザルトを受領済み」の代わり) */
+     * P1131: ブランク経路だけでなく通常経路にも適用する(交換後READ柵が暗黙に保証していた「書く前に READ のリザルトを受領済み」の代わり)。
+     * P1205 C-15: 参照実装と同水準。ユーザー決定 2026-12-12。通常経路の走行外の k=0(走行の開始)だけは G-FT を問わない
+     * (事前 READ なしで FORMAT を始められる)。走行中(k≠0 を含む)と走行外の k≠0 は従来どおり ft を要求する
+     * (走行の途中の bringup・USB 世代変化・stale リザルトで ft が落ちて refused_first_xfer→停止。main と同じ式)。ブランク経路は常に ft。
+     * C0 再検査の G-FT 項も同じ条件にする */
     int ft = rl_ft_ok(gen_now);
-    int a11 = ft;
-    int phase_a = a1 && a2 && a3 && a4 && a5 && a6 && a7c && a8 && a9 && a10 && a11 && a12;
+    int a11 = (!blank && !s_nmf_run_active && k == 0u) ? 1 : ft;
+    int phase_a = a1 && a2 && a3 && a4 && a5 && a6 && a67 && a7c && a13 && a8 && a9 && a10 && a11 && a12;
 
     /* P1070(V-4): 直前に完走した走行の直後の C77H0 を、装置へ一切送らず正常終了で返す(XEiJ/XM6 と同じ扱い)。
      * SDS・READ ID・WRITE ID のいずれも送らない。走行状態・連鎖・送信記録・検証予約・PCN 記録・照合表は変えない
-     * (rl_ar_idx(77,…) は照合表 C0..C76 の範囲外なので呼ばない)。rl_synth_err を呼ばないので EJGUARD 用記録も立たない */
-    int cand = a7 && c == FU_NMF_ABSORB_CYL && hd == 0u;
+     * (rl_ar_idx(77,…) は照合表 C0..C76 の範囲外なので呼ばない)。rl_synth_err を呼ばないので EJGUARD 用記録も立たない。
+     * P1205(C-10): 候補は STD 行の ID 一致だけを見る(pm を見ない=従来の a7 と同値)。吸収式の a6 項も STD 行のパラメータ一致。
+     * 9SC 走行中は候補行に STD が無いので候補にならない */
+    int a6_std = (pm & NMF_STD_BIT) != 0u, a7_std = (idm & NMF_STD_BIT) != 0u;
+    int cand = a7_std && c == FU_NMF_ABSORB_CYL && hd == 0u;
     if (cand) {
         s_nmf_c77_cand++;
         int ld_match = ld && us == s_nmf_ld_us && s_nm_ue[us] == s_nmf_ld_ue && gen_now == s_nmf_ld_gen;
@@ -6160,12 +6882,12 @@ static void rl_nmf_try_send(void)
          * a2 が担う。ブランク側は文字どおり不変(ブランク走行は完走しないので到達しない)。a12(判定前の読み切り)も要求する
          * (読み切りで状態が変わった/再入中なら吸収しない、安全側) */
         int a5x = blank ? a5 : (s_nm_st == NM_ST_I);
-        int absorb = ld_match && !run_act && a1 && a2 && a3 && a4 && a5x && a6 && a8 && a10 && a12;
+        int absorb = ld_match && !run_act && a1 && a2 && a3 && a4 && a5x && a6_std && a8 && a10 && a12;
         uint8_t res[FU_RESULT_LEN] = { 0 };   /* rl_fmt_dryrun_complete と同形(IC=00、C=H=R=0、N=コマンドの N) */
         res[0] = p955_st_dev_to_mx((uint8_t)(p[1] & 0x07u));
         res[6] = p[2];
         if (absorb) s_nmf_absorbed++;
-        rl_nmf_c77_log_t g = { 0, ld, cand, ld_match, run_act, a1, relay, unch, a2, a3, a4, a5x, a6, a7, a8, a10,
+        rl_nmf_c77_log_t g = { 0, ld, cand, ld_match, run_act, a1, relay, unch, a2, a3, a4, a5x, a6_std, a7_std, a8, a10,
                                s_nmf_pcn_valid[us], fence, latched, us, c, hd, s_nmf_pcn[us], n, gen_now,
                                absorb ? res : NULL, absorb ? "absorbed" : "not_absorbed" };
         rl_nmf_c77_log(&g);
@@ -6247,7 +6969,7 @@ static void rl_nmf_try_send(void)
             int run2 = !s_nmf_run_active ? (k == 0u) : (us == s_nmf_run_us && k == s_nmf_run_pos && s_nmf_chain_ok);
             unch2 = rl_nm_unit_unchanged(us);
             c0 = drained2 && relay2 && gen2 == s_rl_wr_gen_begin && unch2 && rl_nmf_fence_term(blank, us, k) &&
-                 rl_ft_ok(gen2) &&
+                 ((!blank && !s_nmf_run_active && k == 0u) ? 1 : rl_ft_ok(gen2)) &&   /* P1205 C-15: Phase A の a11 と同じ条件 */
                  !s_rl_wr_latched_off && !((s_nm_unit_latch_mask >> us) & 1u) && !s_nmf_halt && !s_nmf_verify_pending && run2 &&
                  s_rl_state == RL_WR_COLLECT && pcn2;
         }
@@ -6277,8 +6999,9 @@ static void rl_nmf_try_send(void)
         else if (blank && !a5)                      ref = NMF_REF_BLANK_SWAP;
         else if (!blank && !unch)                   ref = NMF_REF_UNIT_CHANGED;
         else if (!a6)                               ref = NMF_REF_PARAM;
-        else if (!a7)                               ref = NMF_REF_IDS;
+        else if (!a7 || !a67)                       ref = NMF_REF_IDS;   /* P1205: パラメータと ID 表が別の行に一致した場合も ids */
         else if (!a7c)                              ref = NMF_REF_CYL;
+        else if (!a13)                              ref = NMF_REF_9SC_SLICE_INVALID;   /* P1205(C-11a) */
         else if (other)                             ref = NMF_REF_RUN_OTHER_UNIT;
         else if (!run_act && k != 0u)               ref = NMF_REF_RUN_START;
         else if (!run_act && !start_ok)             ref = NMF_REF_RUN_MAX;
@@ -6319,6 +7042,10 @@ static void rl_nmf_try_send(void)
         rl_hex(rmh, sizeof(rmh), rg.msr_seq, rg.msr_n, 16);
         if (s_nmf_pcn_valid[us]) snprintf(ph, sizeof(ph), "%u", (unsigned)s_nmf_pcn[us]);
         else                     snprintf(ph, sizeof(ph), "-");
+        /* P1205(C-12): 行一致・スライスの生値は行末(us= の後)へ追加する(既存欄の名前・順序は変えない) */
+        char rown[NMF_ROW_N * 6 + 8], slice_s[16];
+        rl_nmf_rows_name(rows, rown, sizeof(rown));
+        rl_nmf_slice_str(slice_s, sizeof(slice_s));
         debug_log(P1067_TAG " precheck f=%d phase=%s cmd=0x%02x hd_us=0x%02x us_mx=0x%02x unit=%u hd=%u N=%u SC=%u GPL=0x%02x"
                   " D=0x%02x cmd_n=%u n=%u collect_n=%u mtc_begin=0x%04x mar0_valid=%d ocr0=0x%02x ids=%s track=%u,%u k=%u"
                   " a1=%d relay=%d gen_begin=%u gen_now=%u ue_begin=%u ue_now=%u st=%s unch=%d a2=%d latched=%d ulatched=%d halt=%d a3=%d"
@@ -6330,7 +7057,8 @@ static void rl_nmf_try_send(void)
                   " FT=%d WP=%d RY=%d T0=%d t0ok=%d b1=%d ry0_close=%d"
                   " rid_ushd=0x%02x rid_ret_tx=%d rid_polls=%u rid_msr_seq=%s rid_res=%s rid_c=%u rid_cc=%u rid_us=%lld"
                   " rid_fail=%s rid_ic_ok=%d rid_chs=%d rid_n=%d b2=%d drained2=%d unch2=%d c0=%d pos_check=%s pos_ok=%d"
-                  " state=%s decision=%s us=%lld\n",
+                  " state=%s decision=%s us=%lld"
+                  " a67=%d pm=0x%x idm=0x%x rows=0x%x row=%s cand_rows=0x%x run_rows=0x%x run_last=%u a13=%d slice=%s\n",
                   g_mx68k_frame_num, phase_a ? "B" : "A", p[0], p[1], (unsigned)s_rl_us_mx, (unsigned)us, (unsigned)hd,
                   p[2], p[3], p[4], p[5], (unsigned)s_rl_cmd_n, (unsigned)n, (unsigned)s_rl_wrcollect_n,
                   (unsigned)s_rl_wr_mtc_begin, s_rl_wrcollect_mar0_valid, (unsigned)s_rl_wrcollect_ocr0, idh,
@@ -6351,7 +7079,9 @@ static void rl_nmf_try_send(void)
                   (long long)rg.us, rg.fail, rid_ic_ok, rid_chs, rid_n, b2, drained2, unch2, c0, blank ? "blank" : "off",
                   /* P1131: 通常経路では b2=b1 なので pos_ok は a8 && b1 と同値 */
                   (a8 && b1 && b2) ? 1 : 0,
-                  RL_STATE_NAME[s_rl_state], send ? "sent" : NMF_REF_NAME[ref], (long long)(rl_now_us() - t0));
+                  RL_STATE_NAME[s_rl_state], send ? "sent" : NMF_REF_NAME[ref], (long long)(rl_now_us() - t0),
+                  a67, (unsigned)pm, (unsigned)idm, (unsigned)rows, rown, (unsigned)cand_rows, (unsigned)s_nmf_run_rows,
+                  (unsigned)s_nmf_run_last, a13, slice_s);
     }
     if (s_nmf_blank != NMFB_OFF) {   /* P1126 */
         rl_nmfb_pre_t g = { phase_a ? "B" : "A", k, c, hd, us, a5b, ft, a3, latched, ulatched, sds_ok, t0ok, b1,
@@ -6366,7 +7096,9 @@ static void rl_nmf_try_send(void)
     if (blank) s_nmfb_sends++;   /* P1126(プローブは上で必ず拒否されるので、ここへ来るのは c0/c1 のみ) */
 
     /* 送信。送信関数を呼ぶ前に走行状態を進め、連鎖を0にし、飛行中フラグを立て、照合表のそのトラックを無効化する
-     * (送信失敗・後続の例外経路に関わらず、次のトラックは検証 ok まで送れない) */
+     * (送信失敗・後続の例外経路に関わらず、次のトラックは検証 ok まで送れない)。
+     * P1205(C-6、F-S9): 走行の行・完走位置・送信行の記録は送信が確定したここでだけ更新する(Phase A で更新すると拒否された
+     * FORMAT が走行の行を書き換える) */
     if (!s_nmf_run_active) {
         if (!s_nmf_ep_valid[us] || s_nmf_ep_ue[us] != s_nm_ue[us]) {   /* ディスク交換等でエポックが変われば数え直す */
             s_nmf_run_n[us] = 0;
@@ -6377,15 +7109,39 @@ static void rl_nmf_try_send(void)
         s_nmf_run_us = us;
         s_nmf_run_n[us]++;
         s_nmf_run_ue = s_nm_ue[us];
+        s_nmf_run_rows = rows;
+        s_nmf_run_last = 2u * rl_nmf_rows_min_cyl(rows) + 1u;
         s_nmf_run_blank = (s_nmf_blank == NMFB_C0 || s_nmf_blank == NMFB_C1) ? 1 : 0;   /* P1126(V-8): 通常走行では 0 */
         s_nmf_run_blank_last = s_nmf_run_blank ? rl_nmfb_last_pos(s_nmf_blank) : 0u;    /* P1127: この走行のスライス終端 */
         s_nmf_runs_started++;
+        /* P1206(C-13): 新しい走行の開始で、前の走行の記録を消し、同じユニットの tail_block を解く */
+        rl_2ht_wexp_drop("run_start");
+        if (s_nmf_2ht_tail_valid && s_nmf_2ht_tail_us == us) {
+            rl_2ht_log("tail_release", "run_start", "-");
+            s_nmf_2ht_tail_valid = 0;
+        }
+        rl_nm_lblk_release(us, "run_start");   /* P1206(C-17、U-13 (a)): 同じユニットの次の走行開始で解除 */
         debug_log(P1067_TAG " run f=%d start unit=%u run_n=%u/%u ue=%u gen=%u runs_started=%u\n",
                   g_mx68k_frame_num, (unsigned)us, (unsigned)s_nmf_run_n[us], (unsigned)FU_NMF_RUNS_PER_EPOCH,
                   (unsigned)s_nm_ue[us], (unsigned)gen_now, (unsigned)s_nmf_runs_started);
         if (s_nmf_run_blank)
             debug_log(P1126_TAG " run f=%d start unit=%u ue=%u gen=%u\n", g_mx68k_frame_num, (unsigned)us,
                       (unsigned)s_nm_ue[us], (unsigned)gen_now);
+    } else {
+        s_nmf_run_rows &= rows;   /* P1205: 走行中は一致行で絞る(P1205 では単一行なので不変。P1206 で 2HS/2HT の絞り込みに使う) */
+    }
+    s_nmf_sent_rows = rows;
+    for (uint32_t ri = 0; ri < (uint32_t)NMF_ROW_N; ri++) if ((rows >> ri) & 1u) s_nmf_fmt_rows_sent[ri]++;
+    /* P1206(C-13): 2HT だけに絞られたトラック(C0H0 以外)は、この後に R=2 N=6 の WRITE が来るはず。記録を立てる */
+    if (rows == NMF_ROW_BIT(NMF_ROW_2HT) && k != 0u) {
+        s_nmf_2ht_wexp_valid = 1;
+        s_nmf_2ht_wexp_us = us;
+        s_nmf_2ht_wexp_c = c;
+        s_nmf_2ht_wexp_h = hd;
+        s_nmf_2ht_wexp_k = k;
+        s_nmf_2ht_wexp_last = (k == s_nmf_run_last);
+        s_nmf_2ht_wexp_set_n++;
+        rl_2ht_log("wexp set", "fmt_sent", "-");
     }
     s_nmf_run_pos = k + 1u;
     s_nmf_chain_ok = 0;
@@ -6393,13 +7149,19 @@ static void rl_nmf_try_send(void)
     s_nmf_sent_us = us; s_nmf_sent_c = c; s_nmf_sent_h = hd; s_nmf_sent_k = k;
     s_nmf_sent_ue = s_rl_wr_ue_begin[us];   /* = この FORMAT の収集開始時の ue(c0 で現在値と一致を確認済み) */
     s_nmf_sent_gen = s_rl_wr_gen_begin;
-    /* V-5: このトラックの読み戻し照合表を無効化する(FORMAT の成否に関わらず旧内容を照合に使わない。uncertain は変えない) */
-    for (uint8_t rr = 1; rr <= FU_AR_NSEC; rr++) {
-        rl_nm_sec_t* e = &s_nm_map[us][rl_ar_idx(c, hd, rr)];
-        e->written = 0;
-        e->pending = 0;
+    /* V-5: このトラックの読み戻し照合表を無効化する(FORMAT の成否に関わらず旧内容を照合に使わない。uncertain は変えない)。
+     * P1205(C-5): 照合表は STD 形状(C0..C76)なので c<FU_AR_NCYL のときだけ行う。9SC 行の C77〜79 は表の範囲外
+     * (従来は a7c の C≦76 が暗黙に保証していた。範囲検査なしで rl_ar_idx を呼ぶと配列外書込みになる) */
+    if (c < FU_AR_NCYL) {
+        for (uint8_t rr = 1; rr <= FU_AR_NSEC; rr++) {
+            rl_nm_sec_t* e = &s_nm_map[us][rl_ar_idx(c, hd, rr)];
+            e->written = 0;
+            e->pending = 0;
+        }
+        s_nmf_map_inval++;
+    } else {
+        s_nmf_map_inval_skip_cyl++;
     }
-    s_nmf_map_inval++;
     s_rl_wr_wp_at_send = 0;   /* ログ整合用(FORMAT のリザルト判定は rl_fmt_result_classify が行う) */
     s_nmf_sends++;
     int r;
@@ -6522,7 +7284,9 @@ static const char* rl_wr_result_classify_write(const uint8_t* r, const char** wh
     if (strcmp(fm, "a") == 0) return "ok_written";
     /* P1089(B-4): normal の高速モードに限り、装置キャッシュ経路の合成応答(形C・第4形)を ok_cached として受理する。
      * ★この関数は mode1・armed からも呼ばれる共有関数なので、モード条件(WRM_NORMAL)を必ず含めること */
-    if (s_rl_write_mode == WRM_NORMAL && s_nm_fast && (strcmp(fm, "c") == 0 || strcmp(fm, "4") == 0)) return "ok_cached";
+    /* P1206(C-7): N>3 は同期経路(ファームはキャッシュへ入れず直送する)なので、合成応答の形は受理しない(ok_chrn_unexpected) */
+    if (s_rl_write_mode == WRM_NORMAL && s_nm_fast && s_rl_cmd[5] <= 3u && (strcmp(fm, "c") == 0 || strcmp(fm, "4") == 0))
+        return "ok_cached";
     return "ok_chrn_unexpected";   /* 装置値をゲストへ返しラッチ(P1032 U-5 と同型の保守策、P1035 U-5) */
 }
 
@@ -6683,6 +7447,75 @@ static void rl_wr_log_result(const char* via, const uint8_t* res, const char* ou
               (unsigned)s_rl_wr_sends, rl_wr_form(res), nmerr ? nmerr : "-");
 }
 
+/* P1206(HY-5): normal の書込み系(WRITE DATA・FORMAT・SCAN)のリザルト取得ごとに、データ送信から 'w'/'C' までの実測を記録する。
+ * 行は専用予算 FU_AR_LOG_LIMIT、種別ごとの最大値は予算を使い切っても更新する(sum 行の w_wait_max_us)。判定には使わない */
+static void rl_wt_note(const char* via)
+{
+    if (s_rl_write_mode != WRM_NORMAL) return;
+    int kind = s_scan_inflight ? 2 : ((s_nmf_inflight || s_rl_fmt1_inflight) ? 1 : 0);
+    static const char* const KN[3] = { "write", "fmt", "scan" };
+    int64_t ww = (s_rl_wr_data_t_us && s_rl_wr_w_t_us) ? s_rl_wr_w_t_us - s_rl_wr_data_t_us : -1;
+    int64_t cw = (s_rl_wr_data_t_us && s_rl_wr_c_t_us) ? s_rl_wr_c_t_us - s_rl_wr_data_t_us : -1;
+    s_wt_n[kind]++;
+    if (ww > s_wt_max_us[kind]) s_wt_max_us[kind] = ww;
+    if (s_wt_lines >= FU_AR_LOG_LIMIT) return;
+    s_wt_lines++;
+    char ph[2 * 10 + 4];
+    rl_hex(ph, sizeof(ph), s_rl_cmd, s_rl_cmd_n, 10);
+    debug_log(P1206_WT_TAG " r f=%d kind=%s cmd=0x%02x prm=%s n=%u w_wait_us=%lld c_wait_us=%lld via=%s data_sent=%d n_kind=%u\n",
+              g_mx68k_frame_num, KN[kind], (unsigned)s_rl_cmd[0], ph, (unsigned)s_rl_wr_n, (long long)ww, (long long)cw, via,
+              s_rl_wr_data_sent, (unsigned)s_wt_n[kind]);
+}
+
+/* P1206(C-16): SCAN のリザルトの分類。整った7B(全バイト同値でない・US/HD 一致)なら、IC・ST2 の SH/SN を MX は解釈せず
+ * 装置の7Bをそのままゲストへ返す(一致 IC=00+SH も、不一致の SN も、ND 等の異常終了も同じ)。整っていなければ既存の
+ * invalid_result(ラッチ+bringup 無効化+合成 OR)。書込みの状態(照合表・cf モデル・form 統計・P1087 第2段・送信回数・
+ * ループ検出)は更新しない(ファームでも SCAN は書込み系の後処理を通らない、app.c 0.81 の 1588-1595) */
+static void rl_scan_on_result(const char* via, uint8_t* res, uint8_t msr_post, int msr_post_ret)
+{
+    uint8_t us_dev = s_rl_cmd[1] & 7u;
+    int all_same = 1;
+    for (uint32_t i = 1; i < FU_RESULT_LEN; i++) if (res[i] != res[0]) all_same = 0;
+    const char* why = all_same ? "all_same" : ((res[0] & 0x07u) != us_dev ? "us_mismatch" : NULL);
+    int ic = (res[0] >> 6) & 3, sh = (res[2] & 0x08u) ? 1 : 0, sn = (res[2] & 0x04u) ? 1 : 0;   /* ログ用(判定に使わない) */
+    int64_t now = rl_now_us();
+    int64_t ww = (s_rl_wr_data_t_us && s_rl_wr_w_t_us) ? s_rl_wr_w_t_us - s_rl_wr_data_t_us : -1;
+    s_scan_inflight = 0;
+    if (s_scan_lines < FU_AR_LOG_LIMIT || why) {   /* invalid は稀・診断上重要なので予算対象外 */
+        char rh[2 * 8 + 4];
+        if (!why) s_scan_lines++;
+        rl_hex(rh, sizeof(rh), res, FU_RESULT_LEN, FU_RESULT_LEN);
+        debug_log(P1206_SCAN_TAG " result f=%d gen=%u via=%s cmd=0x%02x C=%u H=%u R=%u N=%u result_dev=%s ic=%d sh=%d sn=%d"
+                  " outcome=%s why=%s msr_post=0x%02x msr_post_ret=%d w_wait_us=%lld since_send_us=%lld long_dl=%d results=%u\n",
+                  g_mx68k_frame_num, (unsigned)mx68k_floppyu_usb_generation(), via, (unsigned)s_rl_cmd[0], s_rl_cmd[2], s_rl_cmd[3],
+                  s_rl_cmd[4], s_rl_cmd[5], rh, ic, sh, sn, why ? "invalid_result" : "scan_result", why ? why : "-",
+                  (unsigned)msr_post, msr_post_ret, (long long)ww, (long long)(now - s_rl_wr_send_t_us), s_scan_long_dl,
+                  (unsigned)(s_scan_results + (why ? 0u : 1u)));
+    }
+    if (why) {
+        s_scan_invalid++;
+        s_rl_wr_invalid++;
+        s_rl_wr_latched_off = 1;
+        s_rl_bringup_valid = 0;
+        rl_rebringup_arm("invalid_result");
+        rl_wr_log_result(via, res, "invalid_result", why, msr_post, msr_post_ret, now, "-");
+        rl_ar_after_unknown("invalid_result", res);   /* normal: ラッチ理由の記録(照合カーソルは SCAN では立てていない) */
+        rl_synth_err(ST1_OR, 1);
+        rl_raise_int();
+        return;
+    }
+    s_scan_results++;
+    if (ic == 0 && sh) s_scan_ic0_sh++;
+    else if (sn)       s_scan_sn++;
+    else               s_scan_ic_other++;
+    rl_ft_note_result(FT_SRC_SCAN);   /* G-FT: SCAN もファームの転送群(app.c:1269-1306) */
+    s_rl_wr_result_t_us = (s_rl_wr_c_seen == 0u) ? now : 0;   /* 'C' 無しで確定した直後の遅れ 'C' の計数(書込みと同じ) */
+    s_rl_wr_result_f = g_mx68k_frame_num;
+    res[0] = p955_st_dev_to_mx(res[0]);
+    rl_set_result(res, FU_RESULT_LEN);
+    rl_raise_int();
+}
+
 /* P1032/P1034: 結果7Bを1Bずつ同期読出しして検査し、ゲストへ返す。取得(採用/不採用とも)したら1。
  * require_msr=1('C'経由・tick/MSRポーリング・timeout_probe): 装置MSRがRQM|DIOのときだけ読む(装置FDCに結果フェーズが残る経路)。
  * require_msr=0('w'経由): 装置MSRを見ずに読む(XEiJ FUK.java:992-999/533-538、XM6t fdc_bridger.h:964-971 と同じ。
@@ -6713,6 +7546,8 @@ static int rl_wr_result_fetch(const char* via, int require_msr)
     uint8_t msr_post = 0;
     int msr_post_ret = rl_p1_nofault(TX_MSR, 1, &msr_post, 1);
     if (msr_post_ret < 1) msr_post = 0;   /* ログでは msr_post_ret<1 で判別する(0x00 は正常応答としてもあり得るため値単独で判別しない) */
+    rl_wt_note(via);   /* P1206(HY-5): 計測のみ */
+    if (s_scan_inflight) { rl_scan_on_result(via, res, msr_post, msr_post_ret); return 1; }   /* P1206(C-16): SCAN 専用の分類 */
     const char* why;
     const char* outcome = rl_wr_result_classify(res, &why);
     int64_t now = rl_now_us();
@@ -6802,6 +7637,7 @@ static int rl_wr_result_fetch(const char* via, int require_msr)
             s_nmf_v_us = s_nmf_sent_us; s_nmf_v_c = s_nmf_sent_c; s_nmf_v_h = s_nmf_sent_h; s_nmf_v_k = s_nmf_sent_k;
             s_nmf_v_ue = s_nmf_sent_ue;
             s_nmf_v_gen = s_nmf_sent_gen;
+            s_nmf_v_rows = s_nmf_sent_rows;   /* P1205(C-6): 検証はこのトラックの送信時の一致行の期待 ID で照合する */
         } else if (strcmp(outcome, "device_nw_fmt") == 0) {
             s_nmf_nw++;
             rl_nmf_halt("device_nw");
@@ -6925,8 +7761,37 @@ static void rl_collect_done(void)
                   (unsigned)rl_fnv(s_rl_wrcollect_buf, n), dh, th, (unsigned)n,
                   (unsigned)s_rl_wrcollect_done, (unsigned)s_rl_wrcollect_begin);
     }
+    /* P1206(C-16): SCAN のデータは SCAN 専用の送信前検査へ(受付は normal だけ。WRITE DATA の経路へは入れない) */
+    if (s_rl_wr_is_scan) {
+        s_rl_wr_is_scan = 0;
+        if (s_rl_write_mode == WRM_NORMAL) rl_scan_try_send();
+        else { rl_synth_err(0x00u, 1); rl_raise_int(); }   /* 到達しない設計(受付で normal 以外を弾く)。到達時は送らない */
+        return;
+    }
     if (s_rl_write_mode == WRM_WPONLY || s_rl_write_mode == WRM_WRITE || s_rl_write_mode == WRM_ARMED ||
         s_rl_write_mode == WRM_NORMAL) { rl_wr_try_send(); return; }
+    /* P1206(C-9): dryrun の WRITE DATA 1件ごとに1行(専用予算)。データの FNV・非0バイト数・全バイト同一か・先頭 32B・末尾 16B と、
+     * 分母(収集開始数 begin・受付前の N 超過拒否数 nlarge)を同じ行に出す。normal では出さない */
+    if (s_rl_write_mode == WRM_DRYRUN && s_p1206_wrdry_lines < FU_AR_LOG_LIMIT) {
+        char hh[2 * 32 + 8], th[2 * 16 + 8], as[8];
+        uint32_t nz = 0;
+        int same = n > 0u;
+        for (uint32_t i = 0; i < n; i++) {
+            if (s_rl_wrcollect_buf[i] != 0u) nz++;
+            if (s_rl_wrcollect_buf[i] != s_rl_wrcollect_buf[0]) same = 0;
+        }
+        uint32_t tn = n < 16u ? n : 16u;
+        s_p1206_wrdry_lines++;
+        rl_hex(hh, sizeof(hh), s_rl_wrcollect_buf, n, 32);
+        rl_hex(th, sizeof(th), s_rl_wrcollect_buf + (n - tn), tn, 16);
+        if (same) snprintf(as, sizeof(as), "0x%02x", (unsigned)s_rl_wrcollect_buf[0]);
+        else      snprintf(as, sizeof(as), "-");
+        debug_log(P1206_WRDRY_TAG " d seq=%u f=%d C=%u H=%u R=%u N=%u n=%u expect=%u fnv=0x%08x nz=%u allsame=%s head=%s tail=%s"
+                  " begin=%u nlarge=%u\n",
+                  (unsigned)s_p1206_wrdry_lines, g_mx68k_frame_num, p[2], p[3], p[4], p[5], (unsigned)n,
+                  (unsigned)s_rl_wrcollect_n, (unsigned)rl_fnv(s_rl_wrcollect_buf, n), (unsigned)nz, as, hh, th,
+                  (unsigned)s_rl_wrcollect_begin, (unsigned)s_nmf_wr_nbig);
+    }
     rl_synth_err(0x02u, 1);
     rl_raise_int();
 }
@@ -7168,15 +8033,18 @@ static void rl_exec(void)
     case 10: rl_rid_begin(); return;
     case 4:  rl_sds(); return;
     case 7: case 15: rl_seek(); return;
-    case 5: {   /* WRITE DATA: dryrun/wponly/write(1)/armed/normal 時のみ単一セクタ(MT=0 かつ R==EOT)かつ N<=3 を収集。
-                 * 装置へ送るのは wponly/write(1)/armed で送信前検査(write(1)・armed は柵を含む)が全て成立した場合だけ
-                 * (rl_wr_try_send)。受付条件は P1037 でも変更しない */
+    case 5: {   /* WRITE DATA: dryrun/wponly/write(1)/armed/normal 時のみ単一セクタ(MT=0 かつ R==EOT)を収集。
+                 * P1206(C-4): N の受付上限はモード別の rl_wr_n_max()(dryrun=6、normal=FU_WR_DEV_N_MAX[既定 6]で N=5 は除外、
+                 * wponly・write(1)・armed=3)。装置へ送るのは wponly/write(1)/armed/normal で送信前検査(write(1)・armed は柵を含む)が
+                 * 全て成立した場合だけ(rl_wr_try_send。上限定数を超える N は C-14 の送信側ゲートでも独立に止める) */
         if (s_rl_write_mode == WRM_OFF) { rl_refuse(1, "write"); return; }
         int mt = (s_rl_cmd[0] >> 7) & 1;
         uint8_t r = s_rl_cmd[4], n = s_rl_cmd[5], eot = s_rl_cmd[6];
-        if (mt || r != eot || n > 3u) {
+        if (mt || r != eot || n > rl_wr_n_max() || (s_rl_write_mode == WRM_NORMAL && n == 5u)) {
             s_rl_wrcollect_refused++;
             if (mt) s_nmf_wr_mt++; else if (r != eot) s_nmf_wr_multi++; else s_nmf_wr_nbig++;   /* P1067: 内訳(計数のみ) */
+            if (!mt && r == eot && s_rl_write_mode == WRM_NORMAL && n > 3u) s_nmf_wr_nbig_dev++;   /* P1206: nbig の内訳 */
+            rl_2ht_wr_unsent(mt ? "wr_mt" : (r != eot ? "wr_multi_sector" : "wr_n_too_large"));   /* P1206(C-13) */
             rl_refuse(1, mt ? "wr_mt" : (r != eot ? "wr_multi_sector" : "wr_n_too_large"));
             return;
         }
@@ -7193,7 +8061,35 @@ static void rl_exec(void)
         s_nmf_ref[s_rl_write_mode == WRM_NORMAL ? NMF_REF_OFF : NMF_REF_MODE]++;
         rl_refuse(1, "write");
         return;
-    default: rl_refuse(0, "unsupported"); return;   /* 17/25/29 */
+    case 17: case 25: case 29: {
+        /* P1206(C-16、D-167、U-10 (d)・U-12 A): SCAN EQUAL/LOW OR EQUAL/HIGH OR EQUAL。参照実装(XM6t・XEiJ+t)と同じく装置へ中継し、
+         * 実 FDC の判定をそのまま返す(ユーザー決定 2026-12-13)。normal モードの単一セクタ(MT=0・R==EOT)・N≤上限定数
+         * (FU_WR_DEV_N_MAX、N=5 を含む)・受付時の DMAC MTC==128<<N だけを WRITE DATA と同じ収集へ入れる。SK と EQUAL/LOW/HIGH は
+         * 問わない(ファームは同じ経路で扱う、app.c 0.81 の 2244-2281)。それ以外の形・他モード(dryrun は WRITE を装置へ送らないので
+         * 照合相手が盤に無い)は従来どおり拒否(理由を分けて数える)。拒否の形は従来の unsupported と同じ(ST1=0 の合成異常終了) */
+        int mt = (s_rl_cmd[0] >> 7) & 1;
+        uint8_t r = s_rl_cmd[4], n = s_rl_cmd[5], eot = s_rl_cmd[6];
+        s_scan_seen++;
+        if (s_scan_lines < FU_AR_LOG_LIMIT) {
+            s_scan_lines++;
+            debug_log(P1206_SCAN_TAG " begin f=%d cmd=0x%02x us_mx=0x%02x us_dev=0x%02x C=%u H=%u R=%u N=%u EOT=%u GPL=0x%02x"
+                      " STP=0x%02x mode=%d MAR=0x%06x MTC=0x%04x CSR=0x%02x OCR=0x%02x seen=%u\n",
+                      g_mx68k_frame_num, (unsigned)s_rl_cmd[0], (unsigned)s_rl_us_mx, (unsigned)(s_rl_cmd[1] & 7u), s_rl_cmd[2],
+                      s_rl_cmd[3], r, n, eot, s_rl_cmd[7], s_rl_cmd[8], s_rl_write_mode, (unsigned)(DMA[0].MAR & 0xFFFFFFu),
+                      (unsigned)DMA[0].MTC, (unsigned)DMA[0].CSR, (unsigned)DMA[0].OCR, (unsigned)s_scan_seen);
+        }
+        int code = s_rl_write_mode != WRM_NORMAL          ? SCR_MODE
+                 : mt                                     ? SCR_MT
+                 : r != eot                               ? SCR_MULTI
+                 : n > FU_WR_DEV_N_MAX                    ? SCR_N
+                 : DMA[0].MTC != (uint16_t)(128u << n)    ? SCR_MTC
+                 : -1;
+        if (code >= 0) { rl_scan_refuse(code); return; }
+        s_rl_wr_is_scan = 1;
+        rl_collect_begin();   /* WRITE DATA と同じ収集・同じバッファ・収集開始の防御(C-5) */
+        return;
+    }
+    default: rl_refuse(0, "unsupported"); return;
     }
 }
 
@@ -7201,6 +8097,7 @@ static void rl_start(uint8_t first, uint8_t second_mx)
 {
     uint8_t cmd = first & 0x1Fu;
     s_rl_wr_is_format = 0;   /* P1063: 前のコマンドの FORMAT 収集フラグを持ち越さない */
+    s_rl_wr_is_scan = 0;     /* P1206(C-16): SCAN の収集フラグも同じ */
     s_rl_cmd[0] = first;
     s_rl_cmd[1] = p955_us_mx_to_dev(second_mx);
     s_rl_cmd_n = 2;
@@ -7378,6 +8275,7 @@ static void rl_on_c(void)
     /* P1032: 書込み待ち中の'C'は結果取得の合図。ゲスト割込みは発行せず、P1028 の保留にも入れない
      * (割込みはリザルト確定時の rl_raise_int() 1回だけ、二重発行防止) */
     if (st == RL_WR_WAIT_W || st == RL_WR_WAIT_DONE || st == RL_WR_RESULT) {
+        if (!s_rl_wr_c_t_us) s_rl_wr_c_t_us = rl_now_us();   /* P1206(HY-5): 'C' の到着時刻(計測のみ) */
         rl_wr_enter_result("C", 1);
         e->irq_after = IRQH_IRQ[1];
         return;
@@ -7557,7 +8455,7 @@ static void rl_p2_byte(uint8_t b)
             int d_ok_w = is_nm_w ? rl_nm_unit_unchanged(us_w) : (s_rl_d_events == s_rl_wr_d_begin);
             if (s_rl_state == RL_WR_WAIT_W && mx68k_floppyu_usb_generation() == s_rl_op_gen &&
                 !s_rl_wr_data_sent && d_ok_w) {
-                if (is_nm_w && !s_nmf_inflight && !s_rl_fmt1_inflight) {
+                if (is_nm_w && !s_nmf_inflight && !s_rl_fmt1_inflight && !s_scan_inflight) {   /* P1206: SCAN は WRITE の統計に入れない */
                     /* P1089(M2): 書込みコマンド送信から 'W' 到着まで(装置キャッシュ満杯時の flush はここに現れる) */
                     int64_t dw = rl_now_us() - s_rl_wr_send_t_us;
                     if (dw > s_fu_wr_cmd_to_W_max_us) s_fu_wr_cmd_to_W_max_us = dw;
@@ -7606,6 +8504,7 @@ static void rl_p2_byte(uint8_t b)
             /* P1034: WAIT_W/WAIT_DONE に加え、先行'C'で RL_WR_RESULT に入ったが MSR 未成立のまま残っている場合も取得する
              * ('C'で取得済みなら既に RL_RESULT へ進んでおり、ここには来ない=二重取得しない) */
             if (rl_in_write_wait()) {
+                if (!s_rl_wr_w_t_us) s_rl_wr_w_t_us = rl_now_us();   /* P1206(HY-5): 'w' の到着時刻(計測のみ) */
                 rl_wr_enter_result("w", 0);
             } else {
                 debug_log(P1009_TAG " warn f=%d unexpected_write_event=0x%02x state=%s\n",
@@ -7655,7 +8554,10 @@ static void rl_check_timeouts(void)
         if (now - s_rl_op_t0_us > (int64_t)FU_RID_DEADLINE_MS * 1000) rl_abort_op(RE_TIMEOUT);
     } else if (s_rl_state == RL_WR_WAIT_W || s_rl_state == RL_WR_WAIT_DONE) {
         /* P1032: 装置FDCが実行フェーズにある間は装置へ問い合わせず打ち切る(XM6t の Send 中非アクセスに合わせる) */
-        int64_t lim = (s_rl_state == RL_WR_WAIT_W) ? FU_WR_EVENT_DEADLINE_MS : FU_WR_DONE_DEADLINE_MS;
+        /* P1206(C-16): SCAN EQUAL かつ N≤3 のデータ送信後だけ FU_SCAN_DONE_DEADLINE_MS(ファームの先読みの時間を見込む)。
+         * 'W' までの締切と RESULT の締切は変えない。超過時は従来どおり rl_abort_op(RE_TIMEOUT)=ラッチ+bringup 無効化+合成 OR */
+        int64_t lim = (s_rl_state == RL_WR_WAIT_W) ? FU_WR_EVENT_DEADLINE_MS
+                    : ((s_scan_inflight && s_scan_long_dl) ? FU_SCAN_DONE_DEADLINE_MS : FU_WR_DONE_DEADLINE_MS);
         if (now - s_rl_wr_state_t_us > lim * 1000) { s_rl_wr_timeouts++; rl_abort_op(RE_TIMEOUT); }
     } else if (s_rl_state == RL_WR_RESULT) {
         /* P1032: 打ち切る前に装置MSRを1回だけ読み、結果フェーズなら7Bを採用する(WP時に'C'も'w'も来ない場合の観測用) */
@@ -8069,6 +8971,32 @@ static void rl_hist_str(char* out, size_t sz, const uint32_t* h)
 }
 
 /* P1067: normal FORMAT の集計行。分母(case 13 到達数 seen、モード・トグル問わず)と全拒否理由(0件含む)を出す */
+/* P1206(C-16・C-17・HY-5): SCAN の分母と結果の内訳、拒否理由(全件、0 も出す)、ループ検出の表の最大回数・発火・停止、
+ * 書込み系の 'w' 待ちの種別ごとの最大値。既存の sum 行は変えず、別の行として出す */
+static void rl_scan_log_sum(const char* why)
+{
+    char rs[SCR_N_ * 64 + 8], sn[8 * 12 + 8];
+    size_t o = 0;
+    rs[0] = '\0';
+    for (int i = 0; i < SCR_N_ && o + 64 < sizeof(rs); i++)
+        o += (size_t)snprintf(rs + o, sizeof(rs) - o, "%sscan_refused_%s=%u", i ? " " : "", SCR_NAME[i], (unsigned)s_scan_ref[i]);
+    o = 0;
+    sn[0] = '\0';
+    for (int i = 0; i < 8 && o + 12 < sizeof(sn); i++)
+        o += (size_t)snprintf(sn + o, sizeof(sn) - o, "%s%u", i ? "," : "", (unsigned)s_scan_sent_n[i]);
+    uint8_t blk = 0;
+    for (uint8_t u = 0; u < 4u; u++) if (s_nm_lblk_valid[u]) blk |= (uint8_t)(1u << u);
+    debug_log(P1206_SCAN_TAG " sum f=%u why=%s scan_seen=%u scan_checks=%u scan_sent=%u scan_results=%u scan_ic0_sh=%u scan_sn=%u"
+              " scan_ic_other=%u scan_invalid=%u scan_aborted=%u scan_sent_n=%s %s loop_tbl_cnt_max=%u loop17_trip=%u"
+              " loop17_prog_reset=%u loop_blk_refused=%u loop_blk_mask=0x%x loop_blk_release=%u w_wait_max_us=write:%lld,fmt:%lld,scan:%lld"
+              " w_wait_n=write:%u,fmt:%u,scan:%u\n",
+              (unsigned)g_mx68k_frame_num, why, (unsigned)s_scan_seen, (unsigned)s_scan_checks, (unsigned)s_scan_sent,
+              (unsigned)s_scan_results, (unsigned)s_scan_ic0_sh, (unsigned)s_scan_sn, (unsigned)s_scan_ic_other,
+              (unsigned)s_scan_invalid, (unsigned)s_scan_aborted, sn, rs, (unsigned)s_nm_lt_cnt_max, (unsigned)s_nm_lt_trip,
+              (unsigned)s_nm_lt_prog_reset, (unsigned)s_nm_lblk_refused, (unsigned)blk, (unsigned)s_nm_lblk_release_n, (long long)s_wt_max_us[0],
+              (long long)s_wt_max_us[1], (long long)s_wt_max_us[2], (unsigned)s_wt_n[0], (unsigned)s_wt_n[1], (unsigned)s_wt_n[2]);
+}
+
 static void rl_nmf_log_sum(const char* why)
 {
     char rs[NMF_REF_N * 34 + 8];
@@ -8077,6 +9005,14 @@ static void rl_nmf_log_sum(const char* why)
     for (int i = 0; i < NMF_REF_N && o + 34 < sizeof(rs); i++)
         o += (size_t)snprintf(rs + o, sizeof(rs) - o, "%s%s=%u", i ? " " : "", NMF_REF_NAME[i], (unsigned)s_nmf_ref[i]);
     int en = s_p955_enabled;
+    /* P1205: 行別の送信数(0件も出す)・照合表無効化の範囲外スキップ数・走行の行・スライスは行末へ追加(既存欄は不変) */
+    char frs[NMF_ROW_N * 20 + 8], slice_s[16];
+    size_t fo = 0;
+    frs[0] = '\0';
+    for (int i = 0; i < NMF_ROW_N && fo + 20 < sizeof(frs); i++)
+        fo += (size_t)snprintf(frs + fo, sizeof(frs) - fo, "%s%s:%u", i ? "," : "", s_nmf_fmt_rows[i].name,
+                               (unsigned)s_nmf_fmt_rows_sent[i]);
+    rl_nmf_slice_str(slice_s, sizeof(slice_s));
     debug_log(P1067_TAG " sum f=%u why=%s on=%d src=%s nmf_seen=%u %s sends=%u ok=%u nw=%u n_unexp=%u invalid=%u tracks_ok=%u"
               " verify_runs=%u verify_ok=%u verify_bad=%u verify_skipped=%u verify_at_seek=%u verify_at_fmt=%u verify_at_write=%u"
               " verify_pending=%d c_deficit_n=%u relay_lost_n=%u runs_started=%u runs_completed=%u runs_aborted=%u"
@@ -8084,7 +9020,11 @@ static void rl_nmf_log_sum(const char* why)
               " ui_halted=%d inflight=%d pcn_rec=%u pcn_inval_seek=%u pcn_inval_sense=%u pcn_inval_bringup=%u"
               " pcn_inval_sync=%u pcn_inval_all=%u pcn_inval_diag=%u map_inval=%u wr_refused_verify=%u wr_mt=%u wr_multi=%u"
               " wr_n_large=%u c77_seen=%u c77_cand=%u absorbed_c77=%u ld_valid=%d ld_exp=write:%u,seek:%u,install:%u,halt:%u,fmt:%u"
-              " ld_exp_diag=%u latched=%d router=%d runs_aborted_k=%u last_abort_why=%s ld_exp_abort=%u\n",
+              " ld_exp_diag=%u latched=%d router=%d runs_aborted_k=%u last_abort_why=%s ld_exp_abort=%u"
+              " fmt_rows_sent=%s map_inval_skip_cyl=%u run_rows=0x%x run_last=%u slice=%s"
+              /* P1206(C-8・C-13・C-14): 行末へ追加(既存欄の名前・順序は変えない) */
+              " wr_nbig_dev=%u wr_cap_refused=%u wr_nbig_sync=%u wr_ndev_refused=%u wr_ndev_cmd_refused=%u"
+              " ht_wexp_miss=%u ht_tail_block=%u\n",
               (unsigned)g_mx68k_frame_num, why, s_nmf_on, NMF_SRC_NAME[s_nmf_src], (unsigned)s_nmf_seen, rs,
               (unsigned)s_nmf_sends, (unsigned)s_nmf_ok, (unsigned)s_nmf_nw, (unsigned)s_nmf_n_unexp, (unsigned)s_nmf_invalid,
               (unsigned)s_nmf_tracks_ok, (unsigned)s_nmf_verify_runs, (unsigned)s_nmf_verify_ok, (unsigned)s_nmf_verify_bad,
@@ -8102,7 +9042,11 @@ static void rl_nmf_log_sum(const char* why)
               (unsigned)s_nmf_c77_seen, (unsigned)s_nmf_c77_cand, (unsigned)s_nmf_absorbed, s_nmf_ld_valid,
               (unsigned)s_nmf_ld_exp_write, (unsigned)s_nmf_ld_exp_seek, (unsigned)s_nmf_ld_exp_install,
               (unsigned)s_nmf_ld_exp_halt, (unsigned)s_nmf_ld_exp_fmt, (unsigned)s_nmf_ld_exp_diag,
-              s_rl_wr_latched_off, en, (unsigned)s_nmf_runs_aborted_k, s_nmf_last_abort_why, (unsigned)s_nmf_ld_exp_abort);
+              s_rl_wr_latched_off, en, (unsigned)s_nmf_runs_aborted_k, s_nmf_last_abort_why, (unsigned)s_nmf_ld_exp_abort,
+              frs, (unsigned)s_nmf_map_inval_skip_cyl, (unsigned)s_nmf_run_rows, (unsigned)s_nmf_run_last, slice_s,
+              (unsigned)s_nmf_wr_nbig_dev, (unsigned)s_rl_wr_cap_refused, (unsigned)s_nm_fast_bign_sync,
+              (unsigned)s_rl_wr_ndev_refused, (unsigned)s_rl_wr_ndev_cmd_refused,
+              (unsigned)s_nmf_2ht_wexp_miss, (unsigned)s_nmf_2ht_tail_block);
     if (s_nmf_blank != NMFB_OFF) {   /* P1126: ブランク経路の分母と新設拒否理由8種(0件も含む) */
         char bs[8 * 40 + 8];
         size_t bo = 0;
@@ -8458,6 +9402,7 @@ static void rl_log_sum(void)
         debug_log(P1100_TAG " sum f=%u n_total=%u zero_calls_total=%llu active=%d\n",
                   (unsigned)g_mx68k_frame_num, (unsigned)s_p1100_n_total, s_p1100_zero_total, s_p1100_active);
     if (s_rl_write_mode == WRM_NORMAL || s_nmf_seen > 0u) rl_nmf_log_sum("periodic");   /* P1067 */
+    if (s_rl_write_mode == WRM_NORMAL || s_scan_seen > 0u) rl_scan_log_sum("periodic");   /* P1206 */
     debug_log(P1028_DEFER_TAG " sum f=%u c_seq=%u cmd_start=%u withdrawn=%u deferred_at_c=%u merged=%u"
               " reraise_result=%u reraise_seek=%u reraise_nonrelay=%u reraise_tick=%u deferred_now=%d live_now=%d irq1_now=%d\n",
               (unsigned)g_mx68k_frame_num, (unsigned)s_rl_c_seq, (unsigned)s_p955_cmd_start,
@@ -8750,13 +9695,40 @@ static void rl_install_reset(void)
         }
         rl_nmf_pcn_invalidate(-1, &s_nmf_pcn_inval_all);
         if (s_nmf_ld_valid) { s_nmf_ld_valid = 0; s_nmf_ld_exp_install++; }   /* P1070 X3: install で完走記録を失効 */
+        /* P1205(C-11): 9SC 行スライスの解析(数字1〜3桁で 0〜FU_NMF_ROW_MAX_CYL*2+1 のみ有効、未設定=無効、それ以外=不正)。
+         * 生の値は env 行の slice_env= に出す(H-1 の起動前確認用) */
+        {
+            const char* sv = getenv("MX68K_FLOPPYU_9SC_SLICE");
+            snprintf(s_nmf_9sc_slice_raw, sizeof(s_nmf_9sc_slice_raw), "%s", sv ? sv : "unset");
+            s_nmf_9sc_slice_on = 0;
+            s_nmf_9sc_slice_invalid = 0;
+            s_nmf_9sc_slice_k = 0;
+            if (sv != NULL) {
+                size_t L = strlen(sv);
+                int digits = L >= 1u && L <= 3u;
+                uint32_t v = 0;
+                for (size_t i = 0; digits && i < L; i++) {
+                    if (sv[i] < '0' || sv[i] > '9') digits = 0;
+                    else v = v * 10u + (uint32_t)(sv[i] - '0');
+                }
+                if (digits && v <= 2u * FU_NMF_ROW_MAX_CYL + 1u) { s_nmf_9sc_slice_on = 1; s_nmf_9sc_slice_k = v; }
+                else                                             s_nmf_9sc_slice_invalid = 1;
+            }
+        }
+        /* P1206(C-13): install で 2HT の書込み記録と tail_block を解く */
+        rl_2ht_wexp_drop("install");
+        if (s_nmf_2ht_tail_valid) { rl_2ht_log("tail_release", "install", "-"); s_nmf_2ht_tail_valid = 0; }
+        for (uint8_t u = 0; u < 4u; u++) rl_nm_lblk_release(u, "install");   /* P1206(C-17、U-13 (a)) */
+        char slice_s[16];
+        rl_nmf_slice_str(slice_s, sizeof(slice_s));
         debug_log(P1067_TAG " env f=%d format_cfg=%d nm_format_env=%.8s write_env=%.16s mode=%d mode_src=%s on=%d src=%s"
                   " halt=%d halt_why=%s partial=%d run_active=%d run_us=%u run_pos=%u tracks_ok=%u runs_per_epoch=%u"
-                  " wr_latched=%d\n",
+                  " wr_latched=%d slice=%s slice_env=%.16s wr_dev_nmax=%u ht_gate=%s\n",
                   g_mx68k_frame_num, s_rl_format_cfg, nf ? nf : "unset", w ? w : "unset", s_rl_write_mode,
                   RL_MSRC_NAME[s_rl_mode_src], s_nmf_on, NMF_SRC_NAME[s_nmf_src], s_nmf_halt, s_nmf_halt_why, s_nmf_partial,
                   s_nmf_run_active, (unsigned)s_nmf_run_us, (unsigned)s_nmf_run_pos, (unsigned)s_nmf_tracks_ok,
-                  (unsigned)FU_NMF_RUNS_PER_EPOCH, s_rl_wr_latched_off);
+                  (unsigned)FU_NMF_RUNS_PER_EPOCH, s_rl_wr_latched_off, slice_s, s_nmf_9sc_slice_raw,
+                  (unsigned)FU_WR_DEV_N_MAX, rl_nmf_ht_gate_name());   /* P1206(C-8): ビルド定数と 2HT ゲートの状態 */
         rl_nmf_log_sum("install");
     }
     /* P1126(V-1): ブランク経路の有効化。NMF が有効なときだけ意味を持つ。未知値は全 FORMAT 拒否(NMFB_INVALID)へ倒す
@@ -8818,6 +9790,8 @@ static void rl_install_reset(void)
     rl_rd_hold_drop("install_reset");   /* P1139 */
     ho_drop_int("install_reset");       /* P1141: DMAC には書かない(ハードリセットでは DMA_Init が初期化する) */
     s_rl_state = RL_IDLE;
+    if (s_scan_inflight) s_scan_aborted++;
+    s_scan_inflight = 0; s_rl_wr_is_scan = 0;   /* P1206(C-16): SCAN の飛行中・収集中の印を持ち越さない(書込み待ちは上でラッチ済み) */
     s_rl_rdnum = 0; s_rl_rdptr = 0; s_rl_wrnum = 0; s_rl_cmd_n = 0;
     s_rl_bringup_valid = 0;        /* XM6t がリセットごとに Init() するのと同じ */
     s_rl_rebringup_pending = 0;    /* P1087(D): リセット後は inline 再 bringup の対象外(従来どおり tick で再 bringup、Fable5 M2) */
@@ -10045,6 +11019,47 @@ void mx68k_floppyu_fdcpt_selftest_nm_sec(int us, uint8_t c, uint8_t h, uint8_t r
 {
     const rl_nm_sec_t* e = &s_nm_map[us & 3][rl_ar_idx(c, h, r)];
     out[0] = e->written; out[1] = e->pending; out[2] = e->cached; out[3] = e->uncertain;
+}
+
+/* P1205(C-1/C-2): 単体テスト専用。受理表の行数 */
+int mx68k_floppyu_fdcpt_selftest_nmf_row_count(void)
+{
+    return NMF_ROW_N;
+}
+
+/* P1205(C-1/C-2): 単体テスト専用。受理表の1行(範囲外は 0)。trk[0..2]=C0H0 の N,SC,GPL、trk[3..5]=それ以外の N,SC,GPL、
+ * misc[0]=max_cyl、misc[1]=absorb_c77 */
+int mx68k_floppyu_fdcpt_selftest_nmf_row(int idx, const char** name, uint8_t trk[6], uint8_t misc[2])
+{
+    if (idx < 0 || idx >= NMF_ROW_N) return 0;
+    const nmf_row_t* r = &s_nmf_fmt_rows[idx];
+    *name = r->name;
+    trk[0] = r->t0.n; trk[1] = r->t0.sc; trk[2] = r->t0.gpl;
+    trk[3] = r->others.n; trk[4] = r->others.sc; trk[5] = r->others.gpl;
+    misc[0] = r->max_cyl; misc[1] = r->absorb_c77;
+    return 1;
+}
+
+/* P1206: 単体テスト専用。装置へ送ってよい WRITE DATA の最大 N(ビルド定数 FU_WR_DEV_N_MAX。selftest の2系統の期待分岐に使う) */
+int mx68k_floppyu_fdcpt_selftest_wr_dev_nmax(void)
+{
+    return (int)FU_WR_DEV_N_MAX;
+}
+
+/* P1206(HY-5、selftest 50): 単体テスト専用。[P1206-WT] 行の予算を使い切った状態にする(予算超過後も sum 行の w_wait_max_us が
+ * 更新されることの確認用)。プロトタイプは selftest 側で宣言する(ヘッダは変えない) */
+void mx68k_floppyu_fdcpt_selftest_wt_lines_fill(void);
+void mx68k_floppyu_fdcpt_selftest_wt_lines_fill(void)
+{
+    s_wt_lines = FU_AR_LOG_LIMIT;
+}
+
+/* P1205(C-2): 単体テスト専用。行 idx の期待 ID(本体の rl_nmf_expect_id をそのまま呼ぶ。範囲外は 0) */
+int mx68k_floppyu_fdcpt_selftest_nmf_expect_id(int idx, uint8_t c, uint8_t hd, uint32_t i, uint8_t out[4])
+{
+    if (idx < 0 || idx >= NMF_ROW_N) return 0;
+    rl_nmf_expect_id(&s_nmf_fmt_rows[idx], c, hd, i, out);
+    return 1;
 }
 
 /* P1089 T-1 fq-l: 振り分け器のコマンドバッファ s_rl_cmd[] の写し(能動 flush 確認が触れないことの確認用) */

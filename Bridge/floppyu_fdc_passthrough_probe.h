@@ -108,6 +108,12 @@ void mx68k_floppyu_fdcpt_selftest_fast_state(int* nm_fast, int* dirty, int* flus
 void mx68k_floppyu_fdcpt_selftest_force_nm_fast(int v);
 /* P1089: 単体テスト専用。normal の照合表1エントリ(out = written, pending, cached, uncertain) */
 void mx68k_floppyu_fdcpt_selftest_nm_sec(int us, uint8_t c, uint8_t h, uint8_t r, int out[4]);
+/* P1205: 単体テスト専用。normal FORMAT の受理表(行数・1行の値・期待 ID)。表の不変条件の検査(fn-9sc-table)に使う */
+int mx68k_floppyu_fdcpt_selftest_nmf_row_count(void);
+int mx68k_floppyu_fdcpt_selftest_nmf_row(int idx, const char** name, uint8_t trk[6], uint8_t misc[2]);
+int mx68k_floppyu_fdcpt_selftest_nmf_expect_id(int idx, uint8_t c, uint8_t hd, uint32_t i, uint8_t out[4]);
+/* P1206: 単体テスト専用。装置へ送ってよい WRITE DATA の最大 N(ビルド定数 FU_WR_DEV_N_MAX、selftest の2系統の期待分岐) */
+int mx68k_floppyu_fdcpt_selftest_wr_dev_nmax(void);
 /* P1089: 単体テスト専用。振り分け器のコマンドバッファの写し */
 void mx68k_floppyu_fdcpt_selftest_cmd(uint8_t out[10], uint32_t* n);
 /* P1089: 単体テスト専用。normal の書込みラッチを立てる */
