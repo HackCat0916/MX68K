@@ -30,7 +30,6 @@
 #include "floppyu_usb_transport.h" /* P945: ふろっぴU君 USB通信基盤(既定 OFF、macOS 限定) */
 #include "floppyu_fdc_passthrough_probe.h" /* P949: FDC テーブル差替え素通しプローブ(既定 OFF) */
 #include "floppyu_vslice.h"                 /* P1004: ふろっぴU君 最小垂直スライス(既定 OFF、診断専用) */
-#include "joyportu_slice.h"                 /* P1196: じょいぽーとU君 診断スライス(既定 OFF、診断専用) */
 /* P1161: FDDモーター音(実装は Bridge/status_bridge.c、Bridge 内部専用)。 */
 void mx68k_fdd_sound_frame_tick(void);
 void mx68k_fdd_sound_motor_reset(void);
@@ -2061,7 +2060,6 @@ int mx68k_init(void) {
                             g_wired_machine_type);
     mx68k_fdlat_init(g_fd_fast_access);   /* P940: 配線行を無条件1行(既定 OFF) */
     mx68k_floppyu_vslice_start(g_floppyu_enabled ? 1 : 0); /* P1004: 両環境変数 ON 時のみ。通信層の配線ログも残すため init より前 */
-    mx68k_joyportu_slice_start();   /* P1196: 環境変数 MX68K_JOYPORTU_SLICE=1/v のときだけ専用スレッドで1回(未設定ならログ0行) */
     /* P945/P1054: 配線行を無条件1行。有効条件は環境変数 MX68K_FLOPPYU_USB(1/0)>設定「Use FloppyU」 */
     mx68k_floppyu_usb_init(g_floppyu_enabled ? 1 : 0);
     DMA_Init();
@@ -2357,7 +2355,6 @@ void mx68k_shutdown(void) {
 #endif
     mx68k_floppyu_fdcpt_shutdown();  /* P1054: 開いている観測窓を閉じ、[P1054-E5P] 累積要約を出す(未使用時はログ0行) */
     mx68k_floppyu_vslice_shutdown(); /* P1004: スライススレッドを通信層より先に止める(冪等、OFF 時はログ0行) */
-    mx68k_joyportu_slice_shutdown(); /* P1196: スライススレッドの中断→join(冪等、未起動ならログ0行) */
     mx68k_floppyu_usb_shutdown();   /* P945: ON 時のみ受信スレッド停止・通知解除・sum 行(冪等) */
 
 #if P51B_ENABLE

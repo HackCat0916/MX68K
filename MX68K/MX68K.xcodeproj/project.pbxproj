@@ -260,7 +260,6 @@
 		F1169A000000000000000003 /* fd_seek_timing.c in Sources */ = {isa = PBXBuildFile; fileRef = F1169A000000000000000001 /* fd_seek_timing.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F945A0000000000000000003 /* floppyu_usb_transport.c in Sources */ = {isa = PBXBuildFile; fileRef = F945A0000000000000000001 /* floppyu_usb_transport.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F1004A000000000000000003 /* floppyu_vslice.c in Sources */ = {isa = PBXBuildFile; fileRef = F1004A000000000000000001 /* floppyu_vslice.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
-		F1196A000000000000000003 /* joyportu_slice.c in Sources */ = {isa = PBXBuildFile; fileRef = F1196A000000000000000001 /* joyportu_slice.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F949A0000000000000000003 /* floppyu_fdc_passthrough_probe.c in Sources */ = {isa = PBXBuildFile; fileRef = F949A0000000000000000001 /* floppyu_fdc_passthrough_probe.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F945A0000000000000000006 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F945A0000000000000000005 /* IOKit.framework */; };
 		A7B8C9D0E1F2A3B4C5D6E7F8 /* sasi_io_cache.c in Sources */ = {isa = PBXBuildFile; fileRef = B8C9D0E1F2A3B4C5D6E7F8A9 /* sasi_io_cache.c */; settings = {COMPILER_FLAGS = "-DX68K_MACOS=1 -DTARGET_OS_MAC=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
@@ -295,7 +294,6 @@
 		F1169A000000000000000004 /* fd_seek_timing.c in Sources */ = {isa = PBXBuildFile; fileRef = F1169A000000000000000001 /* fd_seek_timing.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F945A0000000000000000004 /* floppyu_usb_transport.c in Sources */ = {isa = PBXBuildFile; fileRef = F945A0000000000000000001 /* floppyu_usb_transport.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F1004A000000000000000004 /* floppyu_vslice.c in Sources */ = {isa = PBXBuildFile; fileRef = F1004A000000000000000001 /* floppyu_vslice.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
-		F1196A000000000000000004 /* joyportu_slice.c in Sources */ = {isa = PBXBuildFile; fileRef = F1196A000000000000000001 /* joyportu_slice.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		F949A0000000000000000004 /* floppyu_fdc_passthrough_probe.c in Sources */ = {isa = PBXBuildFile; fileRef = F949A0000000000000000001 /* floppyu_fdc_passthrough_probe.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		BE937DDEF6064406A90FBAEB /* sasi_io_cache.c in Sources */ = {isa = PBXBuildFile; fileRef = B8C9D0E1F2A3B4C5D6E7F8A9 /* sasi_io_cache.c */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
 		BF23348EC8212BE88E073460 /* scsi_spc_bridge.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A4B5C6D7E8F9A0B1C2D3E4F5 /* scsi_spc_bridge.cpp */; settings = {COMPILER_FLAGS = "-DX68K_IOS=1 -fno-strict-aliasing -include $(SRCROOT)/../Bridge/px68k_compat.h -include $(SRCROOT)/../Bridge/GamePad.h"; }; };
@@ -670,8 +668,6 @@
 		F945A0000000000000000002 /* floppyu_usb_transport.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = floppyu_usb_transport.h; sourceTree = "<group>"; };
 		F1004A000000000000000001 /* floppyu_vslice.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = floppyu_vslice.c; sourceTree = "<group>"; };
 		F1004A000000000000000002 /* floppyu_vslice.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = floppyu_vslice.h; sourceTree = "<group>"; };
-		F1196A000000000000000001 /* joyportu_slice.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = joyportu_slice.c; sourceTree = "<group>"; };
-		F1196A000000000000000002 /* joyportu_slice.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = joyportu_slice.h; sourceTree = "<group>"; };
 		F949A0000000000000000002 /* floppyu_fdc_passthrough_probe.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = floppyu_fdc_passthrough_probe.h; sourceTree = "<group>"; };
 		F945A0000000000000000005 /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
 		B8C9D0E1F2A3B4C5D6E7F8A9 /* sasi_io_cache.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = sasi_io_cache.c; sourceTree = "<group>"; };
@@ -945,8 +941,6 @@
 				F945A0000000000000000002 /* floppyu_usb_transport.h */,
 				F1004A000000000000000001 /* floppyu_vslice.c */,
 				F1004A000000000000000002 /* floppyu_vslice.h */,
-				F1196A000000000000000001 /* joyportu_slice.c */,
-				F1196A000000000000000002 /* joyportu_slice.h */,
 				F949A0000000000000000001 /* floppyu_fdc_passthrough_probe.c */,
 				F949A0000000000000000002 /* floppyu_fdc_passthrough_probe.h */,
 				B8C9D0E1F2A3B4C5D6E7F8A9 /* sasi_io_cache.c */,
@@ -1729,7 +1723,6 @@
 				F1169A000000000000000003 /* fd_seek_timing.c in Sources */,
 				F945A0000000000000000003 /* floppyu_usb_transport.c in Sources */,
 				F1004A000000000000000003 /* floppyu_vslice.c in Sources */,
-				F1196A000000000000000003 /* joyportu_slice.c in Sources */,
 				F949A0000000000000000003 /* floppyu_fdc_passthrough_probe.c in Sources */,
 				D4E5F6A7B8C9D0E1F2A3B4C5 /* scsi_in_bridge.c in Sources */,
 				F6A7B8C9D0E1F2A3B4C5D6E7 /* scsi_ext_bridge.c in Sources */,
@@ -1851,7 +1844,6 @@
 				F1169A000000000000000004 /* fd_seek_timing.c in Sources */,
 				F945A0000000000000000004 /* floppyu_usb_transport.c in Sources */,
 				F1004A000000000000000004 /* floppyu_vslice.c in Sources */,
-				F1196A000000000000000004 /* joyportu_slice.c in Sources */,
 				F949A0000000000000000004 /* floppyu_fdc_passthrough_probe.c in Sources */,
 				BD63382557EC7266AD9E9327 /* scsi_in_bridge.c in Sources */,
 				48BDD6A136FC53B860F3898E /* scsi_ext_bridge.c in Sources */,
