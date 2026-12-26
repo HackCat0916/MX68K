@@ -137,6 +137,50 @@ struct InputSettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Remap Buttons… (Port 1)") { activeSheet = .gamepad(port: 0) }
                 Button("Remap Buttons… (Port 2)") { activeSheet = .gamepad(port: 1) }
+
+                #if os(macOS)
+                // P1210 (D-6) — じょいぽーとU君(USB、実機のコントローラを中継する)。
+                // 存在表示はポートを開かない軽量列挙。TimelineView はこのタブの表示中だけ 1 秒 1 回評価される。
+                Divider()
+                TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                    VStack(alignment: .leading, spacing: 2) {
+                        joyPortUPresenceRow(mx68k_joyportu_usb_device_present())
+                        joyPortUStateRow(mx68k_joyportu_get_state(), mode: mx68k_joyportu_get_mode())
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                // 保存は既存の applyAndSave()。この画面は Apply を経由しないため、ブリッジへは setter を直接呼ぶ。
+                Toggle("Use JoyPortU", isOn: Binding(
+                    get: { configManager.config.input.joyportuEnabled },
+                    set: { newValue in
+                        configManager.config.input.joyportuEnabled = newValue
+                        mx68k_set_joyportu_config(newValue, configManager.config.input.joyportuModeValue)
+                        applyAndSave()
+                    }
+                ))
+                // P1223: モードの選択。知らない値の設定は Notify として見せる。
+                Picker("Mode", selection: Binding(
+                    get: { configManager.config.input.joyportuModeValue == 1 ? "command" : "notify" },
+                    set: { newValue in
+                        configManager.config.input.joyportuMode = newValue
+                        mx68k_set_joyportu_config(configManager.config.input.joyportuEnabled,
+                                                  configManager.config.input.joyportuModeValue)
+                        applyAndSave()
+                    }
+                )) {
+                    Text("Notify (standard pads)").tag("notify")
+                    Text("Command (CyberStick)").tag("command")
+                }
+                .disabled(!configManager.config.input.joyportuEnabled)
+                Text("Use Command for games that support the CyberStick, with the stick's switch set to analog. Use Notify for standard pads. Switching modes takes about 5 seconds to reconnect.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Takes effect after a hard reset (⌘R). While JoyPortU is connected, game controllers connected to this Mac are not used for the X68000 joystick ports.")
+                    .font(.subheadline).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                #endif
             }
         }
         // P580 — macOS 標準のグループスタイル(Form 自体がスクロール可能)。
@@ -215,6 +259,53 @@ struct InputSettingsView: View {
             }
         }
     }
+
+    #if os(macOS)
+    // MARK: - P1210: じょいぽーとU君の状態行
+
+    /// mx68k_joyportu_usb_device_present(): >0=検出, 0=未検出, 負値=照会失敗(-1)/非対応(-2)。
+    @ViewBuilder
+    private func joyPortUPresenceRow(_ status: Int32) -> some View {
+        if status > 0 {
+            Text("JoyPortU: Detected").font(.subheadline).foregroundColor(.green)
+        } else if status == 0 {
+            Text("JoyPortU: Not detected").font(.subheadline).foregroundColor(.secondary)
+        } else {
+            Text("JoyPortU: Unavailable").font(.subheadline).foregroundColor(.red)
+        }
+    }
+
+    /// mx68k_joyportu_get_state(): 0=OFF/1=待機/2=接続処理中/3=接続中/4=接続失敗/5=故障停止/6=スライス実行中/
+    /// 7=返事が無く自動でつなぎ直し中(P1223)。3 は mode(0=Notify・1=Command)で文言を分ける。
+    /// 6(診断スライス)は本体が起動しないので Off と表示する。
+    @ViewBuilder
+    private func joyPortUStateRow(_ state: Int32, mode: Int32) -> some View {
+        switch state {
+        case 1:
+            Text("Not found — connect JoyPortU, then hard reset (⌘R)").font(.subheadline).foregroundColor(.secondary)
+        case 2:
+            Text("Connecting").font(.subheadline).foregroundColor(.secondary)
+        case 3:
+            if mode == 1 {
+                Text("Connected (Command mode)").font(.subheadline).foregroundColor(.green)
+            } else {
+                Text("Connected (Notify mode)").font(.subheadline).foregroundColor(.green)
+            }
+        case 4:
+            Text("Connection failed — check the cable and other apps using JoyPortU, then hard reset (⌘R)")
+                .font(.subheadline).foregroundColor(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        case 5:
+            Text("Stopped until hard reset — device did not respond").font(.subheadline).foregroundColor(.red)
+        case 7:
+            Text("No reply — reconnecting automatically (up to about 3 minutes)")
+                .font(.subheadline).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        default:
+            Text("Off").font(.subheadline).foregroundColor(.secondary)
+        }
+    }
+    #endif
 
     /// 保存 + ライブ適用(リセット不要)。
     private func applyAndSave() {

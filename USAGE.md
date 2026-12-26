@@ -336,6 +336,102 @@ The X68000 uses a JIS keyboard layout, so some macOS keys map differently to X68
 
 From the "Input" tab in settings, you can individually choose the controller connected to Port 1 / Port 2. In addition to the standard 2-button pad, CPSF-MD (6-button), Magical Pad (4-button), and XPD-1LR (for Libble Rabble and Crazy Climber, which use a pad with two separate D-pads — the left stick drives the first D-pad, the right stick drives the second) profiles are supported.
 
+### じょいぽーとU君（X68000用コントローラ） / JoyPortU (X68000 Controllers)
+
+TNB製作所製の「じょいぽーとU君」をUSBで接続すると、X68000用のコントローラをMX68Kで使えます（**macOS版のみ**）。
+
+**必要な物:**
+
+- じょいぽーとU君の本体と、MacにつなぐUSBケーブル
+- X68000用のコントローラ（普通のパッド、またはサイバースティック）
+
+**設定手順:**
+
+1. コントローラをじょいぽーとU君に挿し、じょいぽーとU君をMacにUSBで接続します。
+2. 設定画面（⌘,）の「Input」タブを開きます。「じょいぽーとU君: 検出済み」と出れば、Macが見つけています。
+3. 「じょいぽーとU君を使う」をオンにします（既定オフ）。
+4. 「モード」を選びます（下の表）。
+5. ハードリセット（⌘R）します。「接続済み(Notifyモード)」または「接続済み(Commandモード)」と出れば、使えます。
+
+**モードの選び方:**
+
+| モード | 使う時 |
+|---|---|
+| Notify(普通のパッド) | 普通のパッドを使う時（既定） |
+| Command(サイバースティック) | サイバースティックに対応したゲームを、サイバースティックで遊ぶ時。スティックの切替は**アナログ側**にします |
+
+- モードは自動では切り替わりません。コントローラやゲームに合わせて選び、⌘Rしてください。
+- モードを切り替えると、つなぎ直しに約5秒かかります。その間は「接続中…」と出ます。
+- サイバースティックで遊ぶ時は、ゲームをスティックのボタンで始めてください。始めた機器が操作に使われるゲームでは、キーボードで始めるとスティックが使われません。
+- 接続中は、このMacに接続したゲームコントローラは、X68000のジョイスティックポートには使われません。
+
+**つながらない時:**
+
+- 「見つかりません」— USBケーブルを確かめ、⌘Rします。
+- 「接続に失敗しました」— じょいぽーとU君を使っている他のアプリを終了し、⌘Rします。モードを替えてすぐMX68Kを閉じて開き直した時にも出ることがあります。その時も⌘Rします。それでもだめなら、USBを挿し直してから⌘Rします。
+- 「返事がありません」— 自動でつなぎ直しています（最長約3分）。そのままお待ちください。
+- 「ハードリセットまで停止中」— ⌘Rします。それでもだめなら、USBを挿し直してから⌘Rします。
+
+**確かめた範囲（2026年12月）:**
+
+じょいぽーとU君1台（ファームウェア v2.40）で、少ない回数を確かめました。
+
+- 普通のパッド（Notify、ポート1）: ゲームを、方向キーとボタンで操作できました。X68000（16MHz）はv1.25で、X68000（10MHz）とX68030（25MHz）は、それより前の開発中の版で確かめました。
+- サイバースティック（Command、ポート1）: 対応したゲームを操作できました。X68000（10MHz）で確かめました。
+- NotifyとCommandの切り替え（両方向）と、CommandのままMX68Kを開き直してつながることも確かめました。
+- 次のことは、まだ確かめていません:
+  - 普通のパッドを「Command」で使うこと
+  - ポート2、上に書いた以外の機種・クロック、ほかのじょいぽーとU君
+  - 「Notify」のままMX68Kを開き直すこと
+
+**English:**
+
+Connect TNB製作所's "JoyPortU" (じょいぽーとU君) over USB to use X68000 controllers with MX68K (**macOS only**).
+
+**What you need:**
+
+- A JoyPortU unit and a USB cable to connect it to your Mac
+- An X68000 controller (a standard pad or the CyberStick)
+
+**Setup:**
+
+1. Plug the controller into the JoyPortU, and connect the JoyPortU to your Mac over USB.
+2. Open the "Input" tab of the settings window (⌘,). "JoyPortU: Detected" means your Mac has found it.
+3. Turn on "Use JoyPortU" (off by default).
+4. Choose the "Mode" (see the table below).
+5. Perform a hard reset (⌘R). When "Connected (Notify mode)" or "Connected (Command mode)" appears, it is ready.
+
+**Choosing a mode:**
+
+| Mode | When to use it |
+|---|---|
+| Notify (standard pads) | For standard pads (the default) |
+| Command (CyberStick) | For playing games that support the CyberStick with a CyberStick. Set the stick's switch to **analog** |
+
+- The mode does not switch automatically. Choose it to suit the controller and the game, then press ⌘R.
+- Switching modes takes about 5 seconds to reconnect. "Connecting" is shown meanwhile.
+- When playing with the CyberStick, start the game with a button on the stick. In games that use whichever device started the game, starting from the keyboard means the stick is not used.
+- While JoyPortU is connected, game controllers connected to this Mac are not used for the X68000 joystick ports.
+
+**If it does not connect:**
+
+- "Not found" — check the USB cable, then press ⌘R.
+- "Connection failed" — quit other apps that are using JoyPortU, then press ⌘R. This can also appear if you change the mode and then immediately quit and reopen MX68K; press ⌘R in that case too. If it still fails, unplug and replug the USB cable, then press ⌘R.
+- "No reply" — MX68K is reconnecting automatically (up to about 3 minutes). Please wait.
+- "Stopped until hard reset" — press ⌘R. If it still fails, unplug and replug the USB cable, then press ⌘R.
+
+**What has been tested (December 2026):**
+
+Tested a small number of times with one JoyPortU (firmware v2.40).
+
+- Standard pad (Notify, port 1): games could be played with the D-pad and buttons. This was confirmed on an X68000 (16 MHz) with v1.25, and on an X68000 (10 MHz) and an X68030 (25 MHz) with earlier development versions.
+- CyberStick (Command, port 1): games that support it could be played, on an X68000 (10 MHz).
+- Switching between Notify and Command (in both directions), and reopening MX68K with "Command" still selected, were also confirmed.
+- Not tested yet:
+  - Using a standard pad in "Command"
+  - Port 2, models and clock speeds other than those above, and other JoyPortU units
+  - Reopening MX68K with "Notify" selected
+
 ### MIDI出力遅延 / MIDI Output Delay
 
 設定画面「Audio」タブでMIDIボード（CZ-6BM1）をオンにすると表示される「出力遅延」で、MIDIデータを送り出すタイミングを遅らせる時間を0〜1000msの範囲で1ms単位で調整できます（「適用」で反映）。新しく設定を作成した場合の既定値は65ms（内蔵MT-32音源に合わせた値）です。既に設定を保存している場合は、保存されている値がそのまま使われます（以前のバージョンの既定値は0msでした。必要に応じて変更してください）。

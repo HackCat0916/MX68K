@@ -799,6 +799,8 @@ class EmulatorViewModel: ObservableObject {
         // P958: ふろっぴU君の利用設定。設定値のみ push し、配線は init / ハードリセットで確定する。
         mx68k_set_floppyu_config(config.extensions.floppyuEnabled,
                                  Int32(config.extensions.floppyuAssignedBase))
+        // P1210 (D-6): じょいぽーとU君の利用設定とモード(P1223)。設定値のみ push し、反映はハードリセットで確定する。
+        mx68k_set_joyportu_config(config.input.joyportuEnabled, config.input.joyportuModeValue)
         // P1054: ふろっぴU君の書込み許可。設定値のみ push し、反映は init / ハードリセットの install で確定する
         // (環境変数 MX68K_FLOPPYU_WRITE が設定されていればそちらが優先)。
         mx68k_set_floppyu_write_enabled(config.extensions.floppyuWriteEnabled)

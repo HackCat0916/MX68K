@@ -21,6 +21,176 @@
         }
       }
     },
+    "Command (CyberStick)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command(サイバースティック)"
+          }
+        }
+      }
+    },
+    "Connected (Command mode)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続済み(Commandモード)"
+          }
+        }
+      }
+    },
+    "Connected (Notify mode)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続済み(Notifyモード)"
+          }
+        }
+      }
+    },
+    "Connecting": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続中…"
+          }
+        }
+      }
+    },
+    "Connection failed — check the cable and other apps using JoyPortU, then hard reset (⌘R)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続に失敗しました — ケーブルと、じょいぽーとU君を使っている他のアプリを確認してからハードリセット(⌘R)してください"
+          }
+        }
+      }
+    },
+    "JoyPortU: Detected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "じょいぽーとU君: 検出済み"
+          }
+        }
+      }
+    },
+    "JoyPortU: Not detected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "じょいぽーとU君: 未検出"
+          }
+        }
+      }
+    },
+    "JoyPortU: Unavailable": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "じょいぽーとU君: 利用不可"
+          }
+        }
+      }
+    },
+    "Mode": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "モード"
+          }
+        }
+      }
+    },
+    "No reply — reconnecting automatically (up to about 3 minutes)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返事がありません — 自動でつなぎ直しています(最長約3分)"
+          }
+        }
+      }
+    },
+    "Not found — connect JoyPortU, then hard reset (⌘R)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "見つかりません — じょいぽーとU君を接続してからハードリセット(⌘R)してください"
+          }
+        }
+      }
+    },
+    "Notify (standard pads)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notify(普通のパッド)"
+          }
+        }
+      }
+    },
+    "Off": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ"
+          }
+        }
+      }
+    },
+    "Stopped until hard reset — device did not respond": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハードリセットまで停止中 — 装置が応答しませんでした"
+          }
+        }
+      }
+    },
+    "Takes effect after a hard reset (⌘R). While JoyPortU is connected, game controllers connected to this Mac are not used for the X68000 joystick ports.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハードリセット(⌘R)後に反映されます。じょいぽーとU君の接続中は、このMacに接続したゲームコントローラはX68000のジョイスティックポートに使われません。"
+          }
+        }
+      }
+    },
+    "Use Command for games that support the CyberStick, with the stick's switch set to analog. Use Notify for standard pads. Switching modes takes about 5 seconds to reconnect.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サイバースティックに対応したゲームでは、スティックの切替をアナログ側にして「Command」を選びます。普通のパッドでは「Notify」を選びます。モードを切り替えると、つなぎ直しに約5秒かかります。"
+          }
+        }
+      }
+    },
+    "Use JoyPortU": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "じょいぽーとU君を使う"
+          }
+        }
+      }
+    },
     "――（専用モニタパネルを参照）": {
       "localizations": {
         "en": {

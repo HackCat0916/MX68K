@@ -30,6 +30,9 @@
 #include "floppyu_usb_transport.h" /* P945: ふろっぴU君 USB通信基盤(既定 OFF、macOS 限定) */
 #include "floppyu_fdc_passthrough_probe.h" /* P949: FDC テーブル差替え素通しプローブ(既定 OFF) */
 #include "floppyu_vslice.h"                 /* P1004: ふろっぴU君 最小垂直スライス(既定 OFF、診断専用) */
+#include "joyportu_slice.h"                 /* P1196: じょいぽーとU君 診断スライス(既定 OFF、診断専用) */
+#include "joyportu_usb.h"                   /* P1210: じょいぽーとU君 NOTIFY 本体の通信層(既定 OFF、macOS 限定) */
+#include "joyportu_ppi.h"                   /* P1210: じょいぽーとU君 表 0x4D 差替えラッパー(既定 OFF) */
 /* P1161: FDDモーター音(実装は Bridge/status_bridge.c、Bridge 内部専用)。 */
 void mx68k_fdd_sound_frame_tick(void);
 void mx68k_fdd_sound_motor_reset(void);
@@ -752,6 +755,12 @@ static bool    g_floppyu_write_fast = false;
 /* P1147(D-152): ふろっぴU君経由READの読込みタイミング近似(設定値のみ、既定 false)。install 直前に振り分け器へ渡す
  * (環境変数 MX68K_FLOPPYU_ROTWAIT が設定されていればそちらが優先)。 */
 static bool    g_floppyu_rotation_wait = false;
+/* P1210 (D-6): じょいぽーとU君の利用設定(設定値のみ、既定 false)。反映はハードリセットの install で確定する
+ * (環境変数 MX68K_JOYPORTU_USB=1/0 が設定されていればそちらが優先、Bridge/joyportu_usb.c)。 */
+static bool    g_joyportu_enabled = false;
+/* P1223: じょいぽーとU君のモード(設定値のみ、0=NOTIFY・1=COMMAND)。反映は同じくハードリセット
+ * (環境変数 MX68K_JOYPORTU_MODE=notify/command が設定されていればそちらが優先、Bridge/joyportu_usb.c)。 */
+static int32_t g_joyportu_mode = 0;
 /* P634 (D-43): Mercury の LR クロックを観測経路のみ自走化する機構
  * (実体・状態変数はすべて m68000_bridge.c 側 — 読出フックと同一翻訳単位に
  *  まとめ、状態定義を分散させない。feedback_instrumentation_layout_adjacency_corruption
@@ -1615,6 +1624,10 @@ static int32_t s_p808_carry = 0;
  * 完全一致したときだけ補正を無効にする(オプトアウト。P968/P970 と同じ判定)。
  * 未設定・空文字・"1" を含むそれ以外の値はすべて 1。毎回 mx68k_init() で再評価し、
  * carry も 0 に戻す(前回値を持ち越さない)。「未到達」と区別できるよう、未設定時も 1 行出す。 */
+/* P1210: じょいぽーとU君の install 行・要約行に P808 補正の有効値を出すための getter。 */
+int mx68k_p808_overshoot_fix_value(void);
+int mx68k_p808_overshoot_fix_value(void) { return (int)s_p808_overshoot_fix; }
+
 static void p808_load_overshoot_fix(void) {
     const char *env = getenv("MX68K_DEBUG_OVERSHOOT_FIX");
     s_p808_carry = 0;
@@ -2060,6 +2073,7 @@ int mx68k_init(void) {
                             g_wired_machine_type);
     mx68k_fdlat_init(g_fd_fast_access);   /* P940: 配線行を無条件1行(既定 OFF) */
     mx68k_floppyu_vslice_start(g_floppyu_enabled ? 1 : 0); /* P1004: 両環境変数 ON 時のみ。通信層の配線ログも残すため init より前 */
+    mx68k_joyportu_slice_start();   /* P1196: 環境変数 MX68K_JOYPORTU_SLICE=1/v/c のときだけ専用スレッドで1回(未設定ならログ0行) */
     /* P945/P1054: 配線行を無条件1行。有効条件は環境変数 MX68K_FLOPPYU_USB(1/0)>設定「Use FloppyU」 */
     mx68k_floppyu_usb_init(g_floppyu_enabled ? 1 : 0);
     DMA_Init();
@@ -2337,6 +2351,123 @@ void mx68k_log_marker(const char* msg) {
     debug_log("%s\n", msg);
 }
 
+/* ---- P1222 [P1222-JPU-SPOFF]: じょいぽーとU君の COMMAND モードで接続中だけ、画面ごとに
+ * 「スプライトと BG が切れていた走査線の数」とポートのアクセス数を並べて数える(読取りのみ、エミュレーションの状態には書かない)。
+ * 1画面=前の表示の終わりから今の表示の終わりまで。表示の終わりに始まる読取りと、その後の表示が同じ画面に入る。
+ * off は描く条件の BG_Regs[8]&2(=$EB0808 の bit9、1=表示)を描画と同じ時点で読んだもので、画素を見たものではない。
+ * 接続していないとき・NOTIFY・iOS(通信層がスタブ)では、フレームごとの判定1回と走査線ごとの分岐だけで何も数えない。 */
+double mx68k_p972_clock_mhz(void);  /* 定義は下(MHz=num/den) */
+#define P1222_SUM_SCREENS   600     /* 要約の間隔(画面) */
+#define P1222_RAW_PERIOD    1800    /* 生の行: この画面数ごとに */
+#define P1222_RAW_RUN       64      /* 連続この画面数 */
+#define P1222_ACC_READ      30      /* アクセス数がこれ以上なら「スティックを読んだ画面」(1転送は44) */
+enum { P1222_G_A30 = 0, P1222_G_A0, P1222_G_MID, P1222_G_N };   /* acc>=30 / acc=0 / その間 */
+typedef struct {
+    int      used, x;
+    uint64_t screens;
+    uint64_t n[P1222_G_N], all[P1222_G_N], part[P1222_G_N], none[P1222_G_N];   /* n = all + part + none */
+    uint64_t stop[P1222_G_N];        /* r09_end が1画面の走査線の数より小さい(段が途中で止まった) */
+    uint64_t off_sum[P1222_G_N], lines_sum[P1222_G_N];   /* 切れていた走査線・表示期間の走査線の合計(消えた割合の分子・分母) */
+    uint64_t tr[P1222_G_N], cyc[P1222_G_N];
+    double   us[P1222_G_N];
+} p1222_bucket;
+static p1222_bucket s_p1222_b[2];    /* x ごと(alt のとき2つ) */
+static int      s_p1222_on = 0;      /* このフレームで数えるか */
+static int      s_p1222_primed = 0;  /* 最初の表示の終わりを過ぎたか(途中から始まる画面は数えない) */
+static uint64_t s_p1222_starts = 0, s_p1222_total = 0;
+static int      s_p1222_lines = 0, s_p1222_off = 0, s_p1222_off_first = -1;
+static mx68k_jpu_charge_snap s_p1222_prev;
+
+static void p1222_spoff_summary(const char* site) {
+    int out = 0;
+    for (int i = 0; i < 2; i++) {
+        const p1222_bucket* b = &s_p1222_b[i];
+        if (!b->used) continue;
+        char g[P1222_G_N][360];
+        static const char* const nm[P1222_G_N] = { "a30", "a0", "mid" };
+        for (int k = 0; k < P1222_G_N; k++) {
+            snprintf(g[k], sizeof(g[k]), "%s=%llu %s_all=%llu %s_part=%llu %s_none=%llu"
+                     " %s_off_sum=%llu %s_lines_sum=%llu %s_stop=%llu %s_tr=%llu %s_cyc=%llu",
+                     nm[k], (unsigned long long)b->n[k], nm[k], (unsigned long long)b->all[k],
+                     nm[k], (unsigned long long)b->part[k], nm[k], (unsigned long long)b->none[k],
+                     nm[k], (unsigned long long)b->off_sum[k], nm[k], (unsigned long long)b->lines_sum[k],
+                     nm[k], (unsigned long long)b->stop[k], nm[k], (unsigned long long)b->tr[k],
+                     nm[k], (unsigned long long)b->cyc[k]);
+        }
+        debug_log("[P1222-JPU-SPOFF] sum site=%s f=%d x=%d screens=%llu total=%llu starts=%llu %s %s %s a30_us_per_tr=%.1f\n",
+                  site, g_mx68k_frame_num, b->x, (unsigned long long)b->screens, (unsigned long long)s_p1222_total,
+                  (unsigned long long)s_p1222_starts, g[P1222_G_A30], g[P1222_G_A0], g[P1222_G_MID],
+                  b->tr[P1222_G_A30] ? b->us[P1222_G_A30] / (double)b->tr[P1222_G_A30] : -1.0);
+        out++;
+    }
+    if (!out) debug_log("[P1222-JPU-SPOFF] sum site=%s f=%d screens=0 starts=%llu\n", site, g_mx68k_frame_num,
+                        (unsigned long long)s_p1222_starts);
+}
+
+/* フレームの走査線ループの直前 */
+static void p1222_spoff_frame_begin(void) {
+    int on = mx68k_joyportu_ppi_cmd_linked();
+    if (on && !s_p1222_on) {
+        s_p1222_starts++;
+        s_p1222_primed = 0;
+        s_p1222_lines = s_p1222_off = 0;
+        s_p1222_off_first = -1;
+    }
+    s_p1222_on = on;
+}
+
+/* 表示の終わり */
+static void p1222_spoff_screen_end(int32_t vline_total) {
+    mx68k_jpu_charge_snap now;
+    mx68k_joyportu_ppi_charge_snap(&now);
+    if (s_p1222_primed) {
+        uint64_t acc = now.acc - s_p1222_prev.acc, cyc = now.wait_cyc - s_p1222_prev.wait_cyc;
+        uint64_t tr = now.transfers - s_p1222_prev.transfers;
+        int r09 = (int)CRTC_IntLine;
+        p1222_bucket* b = &s_p1222_b[(s_p1222_b[0].used && s_p1222_b[0].x != now.x_us) ? 1 : 0];
+        int k = (acc >= P1222_ACC_READ) ? P1222_G_A30 : (acc == 0) ? P1222_G_A0 : P1222_G_MID;
+        b->used = 1;
+        b->x = now.x_us;
+        b->screens++;
+        b->n[k]++;
+        if (s_p1222_off == 0)                  b->none[k]++;
+        else if (s_p1222_off == s_p1222_lines) b->all[k]++;
+        else                                   b->part[k]++;
+        if (r09 < (int)vline_total) b->stop[k]++;
+        b->off_sum[k] += (uint64_t)s_p1222_off;
+        b->lines_sum[k] += (uint64_t)s_p1222_lines;
+        b->tr[k] += tr;
+        b->cyc[k] += cyc;
+        b->us[k] += (double)cyc / mx68k_p972_clock_mhz();
+        if (s_p1222_total % P1222_RAW_PERIOD < P1222_RAW_RUN)
+            debug_log("[P1222-JPU-SPOFF] s f=%d n=%llu x=%d acc=%llu tr=%llu wait_cyc=%llu free=%llu off=%d lines=%d off_first=%d"
+                      " r09_end=%d vtotal=%d vs=%d ve=%d bg8=%02x\n",
+                      g_mx68k_frame_num, (unsigned long long)s_p1222_total, now.x_us, (unsigned long long)acc,
+                      (unsigned long long)tr, (unsigned long long)cyc,
+                      (unsigned long long)(now.wait_free_n - s_p1222_prev.wait_free_n), s_p1222_off, s_p1222_lines,
+                      s_p1222_off_first, r09, (int)vline_total, (int)CRTC_VSTART, (int)CRTC_VEND, (unsigned)BG_Regs[8]);
+        s_p1222_total++;
+        if (s_p1222_total % P1222_SUM_SCREENS == 0) p1222_spoff_summary("periodic");
+    }
+    s_p1222_primed = 1;
+    s_p1222_prev = now;
+    s_p1222_lines = s_p1222_off = 0;
+    s_p1222_off_first = -1;
+    mx68k_joyportu_ppi_charge_alt_tick();     /* x の入れ替えは画面の境目だけで行う */
+}
+
+/* 走査線ごと(描画の直前) */
+static void p1222_spoff_line(int vl, int32_t vline_total) {
+    int ve = (int)CRTC_VEND;
+    if (vl < (int)CRTC_VSTART || vl >= ve) return;
+    s_p1222_lines++;
+    if ((BG_Regs[8] & 0x02) == 0) {
+        s_p1222_off++;
+        if (s_p1222_off_first < 0) s_p1222_off_first = vl;
+    }
+    if (vl == ((ve < (int)vline_total) ? ve : (int)vline_total) - 1) p1222_spoff_screen_end(vline_total);
+}
+
 void mx68k_shutdown(void) {
 #if P53_ENABLE
     /* P53 冪等ガード — .onDisappear・applicationWillTerminate・atexit からの
@@ -2355,6 +2486,10 @@ void mx68k_shutdown(void) {
 #endif
     mx68k_floppyu_fdcpt_shutdown();  /* P1054: 開いている観測窓を閉じ、[P1054-E5P] 累積要約を出す(未使用時はログ0行) */
     mx68k_floppyu_vslice_shutdown(); /* P1004: スライススレッドを通信層より先に止める(冪等、OFF 時はログ0行) */
+    mx68k_joyportu_slice_shutdown(); /* P1196: スライススレッドの中断→join(冪等、未起動ならログ0行) */
+    mx68k_joyportu_ppi_summary("shutdown"); /* P1210: 要約行(一度も導入していなければログ0行) */
+    if (mx68k_joyportu_usb_mode() == MX68K_JPU_MODE_COMMAND) p1222_spoff_summary("shutdown"); /* P1222: COMMAND を使ったときだけ */
+    mx68k_joyportu_usb_shutdown();   /* P1210: 通信層の teardown→join(冪等、未起動ならログ0行) */
     mx68k_floppyu_usb_shutdown();   /* P945: ON 時のみ受信スレッド停止・通知解除・sum 行(冪等) */
 
 #if P51B_ENABLE
@@ -3118,6 +3253,12 @@ void mx68k_reset_hard(void) {
     mx68k_floppyu_fdcpt_set_write_fast_config(g_floppyu_write_fast ? 1 : 0); /* P1089 */
     mx68k_floppyu_fdcpt_set_rotwait_config(g_floppyu_rotation_wait ? 1 : 0);  /* P1147 */
     mx68k_floppyu_fdcpt_install("hardreset", g_floppyu_enabled ? 1 : 0, g_floppyu_assigned_base, g_ext_fdd_wired);
+    /* P1210 (D-6): じょいぽーとU君。PPI_Init より後。有効なら通信層を走査・接続し(接続中なら何もしない)、
+     * 表 0x4D をラッパーへ差し替える。OFF なら通信層を teardown して装置を解放し、表を元へ戻す。
+     * 既定(設定 OFF・環境変数未設定)では両関数とも何もせずログ0行。 */
+    mx68k_joyportu_usb_set_config_mode(g_joyportu_mode);   /* P1223: init がモードを決める前に渡す */
+    mx68k_joyportu_usb_init(g_joyportu_enabled ? 1 : 0);
+    mx68k_joyportu_ppi_install("hardreset", g_joyportu_enabled ? 1 : 0);
     debug_log("[MX68K] Step 17: ADPCM_Init(%d)\n", g_audio_sample_rate_hz);
     ADPCM_Init(g_audio_sample_rate_hz);   /* P626: 設定サンプルレート(既定 44100) */
     ADPCM_SetVolume((uint8_t)g_adpcm_volume);   /* P210: リセット経路の自己完結性(ADPCM_Init は
@@ -4694,8 +4835,33 @@ void p1190_opmlog_shutdown(void) {
 }
 #endif /* P1190_OPMLOG_ENABLE */
 
+#if defined(MX68K_JPU_AUTOREPRO)
+/* P1222: 自動の比べ用。ドライブ0のディスクが排出されて(準備完了 1→0)から60フレーム後に、指定のディスクを1回だけ入れる */
+static void p1222_autorepro_fdd_tick(void) {
+    static int s_prev = 0, s_wait = -1, s_done = 0;
+    const char* path = getenv("MX68K_JPU_AUTOREPRO_FDD0");
+    if (s_done || path == NULL || path[0] == '\0') return;
+    int rdy = FDD_IsReady(0);
+    if (s_wait < 0) {
+        if (s_prev && !rdy) {
+            s_wait = 60;
+            debug_log("[P1222-AUTOREPRO] fdd0 ejected f=%d\n", g_mx68k_frame_num);
+        }
+        s_prev = rdy;
+        return;
+    }
+    if (--s_wait > 0) return;
+    s_done = 1;
+    int rc = mx68k_fdd_insert(0, path);
+    debug_log("[P1222-AUTOREPRO] fdd0 insert f=%d rdy_before=%d rc=%d path=%s\n", g_mx68k_frame_num, rdy, rc, path);
+}
+#endif
+
 void mx68k_run_frame(void) {
     p918_test_reset_maybe_arm();
+#if defined(MX68K_JPU_AUTOREPRO)
+    p1222_autorepro_fdd_tick();
+#endif
     if (consume_pending_ops()) return;
 
     /* P1105: 電源スイッチの遷移を検出し、AER が許可する方向なら GPIP2 割込み
@@ -5257,6 +5423,7 @@ void mx68k_run_frame(void) {
     /* P294: フレーム前処理(back バッファ選択・disp 幾何確定・memset・集計 reset)を
      * exec ループ直前で1回。以降 draw_line が表示行を per-scanline で描き込む。 */
     mx68k_render_begin();
+    p1222_spoff_frame_begin();   /* P1222: COMMAND で接続中か(1フレームに1回だけ判定) */
 
     do {
         /* P385: 1反復が走査線境界を跨がないようクランプする。参照実装(px68k :366 /
@@ -5925,6 +6092,7 @@ void mx68k_run_frame(void) {
 #if P214_ENABLE
             p214_r1_sample_line(vl);   /* P214-R1: 行末の映像状態を採取（read-only） */
 #endif
+            if (s_p1222_on) p1222_spoff_line(vl, vline_total_val);   /* P1222: 読取りのみ */
             /* P294: この走査線を即描画(MPX winx68k.cpp:544-554 相当)。VLINE は
              * LINE-START で表示行に設定済み、非表示行は VLINE<0。
              * BG スクロール(BG0/BG1 X/Y)は LINE-START 時点の値で描く(P1153、XEiJ の
@@ -8674,6 +8842,7 @@ static int do_load_state(const char* path) {
      * 読み出せる現在の ppi.PortC 下位4bitに反映されているため、それを
      * 使って ADPCM_SetPan を再送し、強制ミュートを解除する。 */
     ADPCM_SetPan(PPI_Read(0xE9A005) & 0x0f);
+    mx68k_joyportu_ppi_on_state_loaded();   /* P1210 (U-12(a)): 接続中なら PortC を再同期(OFF・未接続は即 return) */
     /* 上の ADPCM_SetPan は Pan の上位2bit(クロック選択)が変化した場合、
      * ADPCM_Clock/ADPCM_ClockRate も書き換える(adpcm.c:313-321) —
      * state_ioc_block() による復元値(4714行で復元済み)を上書きして
@@ -9070,6 +9239,36 @@ void mx68k_set_ext_fdd_enabled(bool enabled) { g_ext_fdd_enabled = enabled; }
 void mx68k_set_floppyu_config(bool enabled, int32_t assigned_base) {
     g_floppyu_enabled       = enabled;
     g_floppyu_assigned_base = assigned_base;
+}
+
+/* P1210 (D-6): じょいぽーとU君の利用設定とモード(P1223、0=NOTIFY・1=COMMAND、その他は0)。
+ * 設定値のみを更新し、反映はハードリセットの install で確定する。 */
+void mx68k_set_joyportu_config(bool enabled, int32_t mode) {
+    g_joyportu_enabled = enabled;
+    g_joyportu_mode    = (mode == 1) ? 1 : 0;
+}
+
+/* P1223: 今の接続のモード(0=NOTIFY・1=COMMAND)。設定を替えても、ハードリセットまでは前のまま。 */
+int32_t mx68k_joyportu_get_mode(void) {
+    return (mx68k_joyportu_usb_mode() == MX68K_JPU_MODE_COMMAND) ? 1 : 0;
+}
+
+/* P1210: じょいぽーとU君の状態(設定画面の状態行用)。
+ * 0=OFF/1=待機(見つからない・切断)/2=接続処理中/3=接続中/4=接続失敗/5=故障停止(次のハードリセットまで)/6=スライス実行中
+ * /7=返事が無く、自動でつなぎ直し中(P1223。COMMAND だけ) */
+int32_t mx68k_joyportu_get_state(void) {
+    int st = mx68k_joyportu_usb_state();
+    if (st == MX68K_JPU_ST_SLICE) return 6;
+    if (mx68k_joyportu_ppi_fault()) return 5;
+    switch (st) {
+    case MX68K_JPU_ST_WAITING:      return 1;
+    case MX68K_JPU_ST_DISCONNECTED: return 1;
+    case MX68K_JPU_ST_CONNECTING:   return 2;
+    case MX68K_JPU_ST_PROBING:      return 7;   /* P1221 改訂5: 返事なしを見分けている・つなぎ直している間 */
+    case MX68K_JPU_ST_READY:        return 3;
+    case MX68K_JPU_ST_FAILED:       return 4;
+    default:                        return 0;
+    }
 }
 
 /* P1054: ふろっぴU君の書込み許可。設定値のみを更新し、反映は init / ハードリセットの install で確定する

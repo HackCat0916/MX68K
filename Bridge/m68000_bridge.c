@@ -2591,6 +2591,10 @@ static int32_t s_p657_exec_icount_base = 0;   /* m68000_execute() 入口の ICou
 static int32_t s_p657_exec_consumed    = 0;   /* 完了済みサブチャンクの実行サイクル和   */
 static int     s_p657_in_execute       = 0;   /* m68000_execute() の内側か              */
 
+/* P1210: じょいぽーとU君のラッパーが「CPU 実行中のアクセスか」を判定するための読出し専用 getter。 */
+int m68000_in_execute(void);
+int m68000_in_execute(void) { return s_p657_in_execute; }
+
 int32_t m68000_current_icount(void);
 
 int32_t m68000_current_icount(void)
@@ -3510,6 +3514,49 @@ static void p996_post(const p996_snap_t *s) {
                   (int)rem, path, (unsigned long long)debt_add,
                   (int)cyc_sup, (int)irq_line, (int)flag_i, (unsigned long long)s_p996_stall_debt);
     }
+}
+
+/* P1210 (D-6, U-1(b)): じょいぽーとU君のラッパー(Bridge/joyportu_ppi.c)から、接続中の PPI
+ * アクセス1回ぶんのゲスト時間(100µs)を停止負債として積む。中身は p996_post の停止の分岐と同じ
+ * (Musashi: 負債+end_timeslice / c68k: p1084_c68k_stall の補償付き時間ジャンプ)。
+ * p996_post・p1084_c68k_stall・内側ループの負債消化は変えない(既定経路の DMA コードに差分を作らない)。
+ * 経路・量は JPU 用の計数へ数え、DMA の統計・[P996-DMACHARGE] には数えない。
+ * c68k の nocomp 診断モードは見ない(常に補償つき)。機能 ON の接続中にしか呼ばれない。 */
+static uint64_t s_p1210_jpu_debt_add = 0, s_p1210_jpu_rel_rem = 0, s_p1210_jpu_sup_nz = 0;
+static uint64_t s_p1210_jpu_path[5] = { 0 };   /* rel, deb, add, irq, ets */
+
+void m68000_charge_stall_cycles(uint64_t stall);
+void m68000_charge_stall_cycles(uint64_t stall) {
+    if (stall == 0) return;
+    if (mx_cpu_be_musashi()) {
+        s_p996_stall_debt += stall;
+        s_p1210_jpu_debt_add += stall;
+        s_p1210_jpu_path[4]++;
+        mx_cpu_end_timeslice();
+        return;
+    }
+    int32_t rem = -1, cyc_sup = -1, irq_line = -1, flag_i = -1;
+    const char *path = "none";
+    uint64_t debt_add = p1084_c68k_stall(stall, &rem, &cyc_sup, &irq_line, &flag_i, &path);
+    s_p996_stall_debt += debt_add;
+    s_p1210_jpu_debt_add += debt_add;
+    if (cyc_sup != 0) s_p1210_jpu_sup_nz++;
+    if (path[0] == 'r') { s_p1210_jpu_path[0]++; s_p1210_jpu_rel_rem += (uint64_t)rem; }
+    else if (path[0] == 'd') s_p1210_jpu_path[1]++;
+    else if (path[0] == 'a') s_p1210_jpu_path[2]++;
+    else if (path[0] == 'i') s_p1210_jpu_path[3]++;
+}
+
+/* P1210: 要約行用の計数。path5 は rel, deb, add, irq, ets の順。debt_now は現在の未消化負債(DMA と共用)。 */
+void m68000_jpu_charge_stats(uint64_t *debt_add, uint64_t *rel_rem, uint64_t *path5,
+                             uint64_t *sup_nz, uint64_t *debt_now);
+void m68000_jpu_charge_stats(uint64_t *debt_add, uint64_t *rel_rem, uint64_t *path5,
+                             uint64_t *sup_nz, uint64_t *debt_now) {
+    if (debt_add) *debt_add = s_p1210_jpu_debt_add;
+    if (rel_rem)  *rel_rem  = s_p1210_jpu_rel_rem;
+    if (path5) for (int i = 0; i < 5; i++) path5[i] = s_p1210_jpu_path[i];
+    if (sup_nz)   *sup_nz   = s_p1210_jpu_sup_nz;
+    if (debt_now) *debt_now = s_p996_stall_debt;
 }
 
 /* TCDR/TDDR 読出し(reg: 0=TCDR、1=TDDR)。値は MFP_Read と同じ MFP[reg]。 */

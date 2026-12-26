@@ -45,6 +45,7 @@ See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
 - **ドラッグ&ドロップマウント** — ディスクイメージをウィンドウにドロップしてFDDマウント（**FD のみ** — HDD/SCSI/CD-ROM/MOイメージは各設定画面の該当行へD&D可）
 - **フロッピードライブ最大4台** — FD0/FD1に加え、設定画面「Hardware」タブの「外付けFDDユニット」を有効にするとFD2/FD3も使用可能（FD2/FD3の挿入・イジェクトはmacOS版のFileメニューのみ）
 - **ふろっぴU君対応（macOS版のみ）** — TNB製作所製「ふろっぴU君」をUSB接続し、実機の5インチFDDに入れた本物のフロッピーディスクを読み書き・FORMAT（書込み・FORMATは既定オフ）。**専用ハードウェアが必要**（[詳細](#ふろっぴu君実機fdd接続--floppyu-real-floppy-drive-connection)）
+- **じょいぽーとU君対応（macOS版のみ）** — TNB製作所製「じょいぽーとU君」をUSB接続し、X68000用のコントローラ（普通のパッド・サイバースティック）をそのまま使えます（既定オフ）。**専用ハードウェアが必要**（設定方法は [USAGE.md](USAGE.md) の「じょいぽーとU君」の項）
 - **キーボード入力** — X68000のJISキーボードレイアウトに対応、キーリマップ設定・ソフトウェアキーボード対応（ソフトウェアキーボードの通常キーは押し続けるとキーリピート）
 - **クロック設定** — 10〜25MHz（実機・改造機相当の8段階）と50/100/200MHz（実験的）の固定選択肢、または1〜64,000MHzの任意値（カスタム入力）。ハードリセット不要で反映
 - **ターボ / ノーウェイト** — 2x〜5x固定倍率、または上限無しの専用スレッド駆動ノーウェイトモード
@@ -77,6 +78,7 @@ See [USAGE.md](USAGE.md) for build instructions. Pre-built macOS binaries
 - **Drag & Drop Mounting** — drop a disk image onto the window to mount it as FDD (**FD only** — HDD/SCSI/CD-ROM/MO images can be dropped onto the corresponding row in each settings tab)
 - **Up to 4 Floppy Drives** — in addition to FD0/FD1, enabling "External FDD Unit" in the "Hardware" settings tab adds FD2/FD3 (inserting/ejecting FD2/FD3 is available only from the File menu on macOS)
 - **FloppyU Support (macOS only)** — connect TNB製作所's "FloppyU" (ふろっぴU君) over USB to read, write, and FORMAT real floppy disks in real 5.25-inch drives (writing and FORMAT are off by default). **Requires the dedicated hardware** ([details](#ふろっぴu君実機fdd接続--floppyu-real-floppy-drive-connection))
+- **JoyPortU Support (macOS only)** — connect TNB製作所's "JoyPortU" (じょいぽーとU君) over USB to use X68000 controllers (standard pads and the CyberStick) as they are (off by default). **Requires the dedicated hardware** (see the "JoyPortU" section of [USAGE.md](USAGE.md) for setup)
 - **Keyboard Input** — X68000 JIS keyboard layout support, key remapping, on-screen software keyboard (regular keys on the software keyboard repeat while held down)
 - **Clock Speed** — fixed choices of 10–25 MHz (8 steps matching real and modified machines) and 50/100/200 MHz (experimental), or any value from 1 to 64,000 MHz (custom input). Applies without a hard reset
 - **Turbo / No-Wait** — fixed 2x–5x multipliers, or an uncapped dedicated-thread no-wait mode
@@ -144,6 +146,7 @@ iOS版（iPhone/iPad）はmacOS版と同じエミュレーションコア・設�
 - FD2/FD3の挿入・イジェクト
 - 電源ボタン・ゲストソフトからの電源OFF要求の検出（現状macOS版のみ）
 - ふろっぴU君（実機FDD接続、macOS版のみ）
+- じょいぽーとU君（X68000用コントローラの接続、macOS版のみ）
 
 **English:**
 
@@ -176,6 +179,7 @@ The iOS version (iPhone/iPad) shares the same emulation core and settings screen
 - Inserting/ejecting FD2/FD3
 - The power button and detection of guest power-off requests (currently macOS only)
 - FloppyU (real floppy drive connection, macOS only)
+- JoyPortU (X68000 controller connection, macOS only)
 
 ---
 
@@ -287,6 +291,7 @@ The emulator requires original X68000 BIOS ROM files, obtained from a real machi
   - 標準2HDでは物理シリンダ77（C77）はFORMATしません（XEiJ・XM6と同じ。Human68kの2HDはシリンダ0〜76のみを使います）。9SCDRV系の形式はシリンダ0〜79をFORMATします。
   - 9SCFMT の 2HT にも対応しました(ふろっぴU君ファーム 0.81 で確認。配布済みの全版で受信バッファが 16KB)。2HTCPY による 2HT のディスクのコピーは未確認です。9SCFMT.XのZ（2HDE98）の選択には対応していません（不整合なディスクになることがあります）。9SCFMT.X の 2DD9 には、まだ対応していません(フォーマットの後の FAT・ディレクトリの書込みが失敗して止まります)。同じ9SCFMT.Xの実行の中で2枚目の2HDEを作ると拒否されるので、2枚目は9SCFMT.Xを起動し直してから作ってください。2HDEの作成の最後に9SCFMT.Xが出す、シリンダ0の再FORMATは送りません（9SCFMT.Xは気にせず先へ進みます）。2HT へのフォーマットの最後のトラックで書込みが送れなかった場合、そのディスクへの以後の書込みは止まります(ディスクの入替え・次のフォーマット・MX68K の再起動で解除)。このときディスクは IPL・FAT の無い状態になるので、DIR で確かめて、フォーマットし直してください。
   - 9SCDRV のベリファイ(書いた内容の照合)を、実機のふろっぴU君へ中継するようにしました。実機で確認した形式: 2HT・2HS(安全優先・高速の両方の書込みモード)。それ以外の形式(標準 2HD、2HDE、2HC など)でのベリファイは確認中です。
+  - 9SCDRVは、ベリファイが合わなかったトラックを、フォーマットし直してから書き直すことがあります。MX68Kは、このフォーマットのし直しをまだ送れません。確認した範囲では書き直しだけで回復しましたが、不一致が続くディスクでは、安全のため、そのドライブへの書込みが止まることがあります。
   - 読込みは、ふろっぴU君の読込みキャッシュのため、既定では実機より速く終わります。設定「実機X68000のドライブの読込みタイミングに近づける」(既定オフ)で、ロード全体の合計時間を実機に近づけられます。これは**部分的な対策の近似**で、計測では実機より平均約9%短く、回ごとに±5%程度のばらつきがあります(原因は未解明)。
   - 書き込み・FORMATの対象には、ゲーム原盤などのディスクも含まれ得ます。大切なディスクは**書込み保護タブ**で保護してください。
 
@@ -306,6 +311,7 @@ This feature lets MX68K work with **real floppy disks** directly, instead of dis
   - With standard 2HD, physical cylinder 77 (C77) is not formatted (same as XEiJ and XM6; Human68k 2HD uses only cylinders 0–76). The 9SCDRV formats are formatted on cylinders 0–79.
   - 9SCFMT's 2HT format is also supported (verified with FloppyU firmware 0.81; all released firmware versions have a 16KB receive buffer). Copying 2HT disks with 2HTCPY has not been verified. 9SCFMT.X's Z (2HDE98) option is not supported (it can leave the disk in an inconsistent state). 9SCFMT.X's 2DD9 format is not supported yet (the FAT/directory writes after formatting fail and stop). Creating a second 2HDE disk within the same 9SCFMT.X run is refused, so restart 9SCFMT.X before creating the second one. The re-FORMAT of cylinder 0 that 9SCFMT.X issues at the end of creating a 2HDE disk is not sent (9SCFMT.X simply continues). If a write cannot be sent on the last track while formatting a disk as 2HT, further writes to that disk are stopped (cleared by swapping the disk, starting the next format, or restarting MX68K). The disk is then left without an IPL or FAT, so check it with DIR and format it again.
   - 9SCDRV's verify (comparing the written data) is now passed through to the real FloppyU. Formats verified on real hardware: 2HT and 2HS (in both the Safe and Fast write modes). Verify with other formats (standard 2HD, 2HDE, 2HC, etc.) is still being confirmed.
+  - When a verify mismatch occurs, 9SCDRV may re-format that track before rewriting it. MX68K cannot pass this re-format through yet. In our tests the rewrite alone was enough to recover, but with a disk that keeps failing to verify, writing to that drive may be stopped for safety.
   - Because of FloppyU's read cache, reading finishes faster than on real hardware by default. The setting "Approximate real X68000 drive read timing" (off by default) brings the total load time closer to a real X68000. It is a **partial-fix approximation**: in measurements, loading was on average about 9% shorter than on real hardware and varied by about ±5% from run to run (the cause is not yet understood).
   - Writing and FORMAT can also reach disks such as original game disks. Protect important disks with their **write-protect tab**.
 

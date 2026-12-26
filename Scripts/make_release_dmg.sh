@@ -35,7 +35,10 @@
 #   Exit 1 = build failure.
 #   Exit 2 = setup error (missing/wrong signature, missing files, etc).
 #   Exit 3 = notarization or stapling failure (the .dmg was built but is
-#            not a valid, notarized release artifact — do not publish it).
+#            not a valid, notarized release artifact — do not publish it),
+#            or the local-path check on the built .dmg failed (P1224; it is
+#            not submitted to Apple in that case).
+#   Exit 2 also covers an already-open volume named "MX68K" (P1224).
 #
 #   `-e` is intentionally NOT set (same convention as smoke_test.sh): failures
 #   are checked explicitly so cleanup and diagnostics always run.
@@ -67,14 +70,75 @@ done
 PROJ="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 XCODEPROJ="$PROJ/MX68K/MX68K.xcodeproj"
 DISTDIR="$PROJ/build/dist"
-STAGING="$DISTDIR/staging"
 BUILDLOG="/tmp/mx68k_release_build.log"
+
+# --- 0. 補助関数と、始める前の確認(P1224) ---------------------------------
+# 開いているボリュームのうち、名前が「MX68K」か「MX68K 数字」の物を1行ずつ出す。
+list_open_mx68k_volumes() {
+    mount | sed -nE 's#^.* on (/Volumes/MX68K( [0-9]+)?) \(.*$#\1#p'
+}
+
+# `hdiutil attach`の出力(標準入力)からマウント先を読む。欄はタブ区切りなので、
+# 最後の欄を丸ごと取り、「/Volumes/MX68K 1」のような空白を含む名前も切らない。
+parse_mount_point() {
+    awk -F'\t' '$NF ~ /^\/Volumes\//{m=$NF} END{if (m != "") print m}'
+}
+
+# $1以下の全ファイルから「/Users/」とログイン名を数える。$2は一時ファイルの置き場所。
+# 戻り値: 0=どちらも0件 / 1=残っている / 2=調べられなかった(合格とみなさない)。
+# ログイン名は実行時に得て、出力でも<login>に置き換える(この道具も公開されるため)。
+check_local_paths() {
+    local dir="$1" list="$2/files.list" login f n_users n_login rc
+    local files=0 total_users=0 total_login=0
+    login=$(id -un)
+    if [ -z "$login" ]; then
+        echo "- local-path check: login name unavailable"
+        return 2
+    fi
+    if ! find "$dir" -type f -print0 > "$list"; then
+        echo "- local-path check: could not list every file"
+        return 2
+    fi
+    while IFS= read -r -d '' f; do
+        n_users=$(LC_ALL=C grep -aoF -- "/Users/" "$f"); rc=$?
+        if [ "$rc" -gt 1 ]; then echo "- local-path check: unreadable file: ${f#"$dir"/}"; return 2; fi
+        n_login=$(LC_ALL=C grep -aoF -- "$login" "$f"); rc=$?
+        if [ "$rc" -gt 1 ]; then echo "- local-path check: unreadable file: ${f#"$dir"/}"; return 2; fi
+        n_users=$(printf '%s' "$n_users" | grep -c '')
+        n_login=$(printf '%s' "$n_login" | grep -c '')
+        files=$((files + 1))
+        total_users=$((total_users + n_users))
+        total_login=$((total_login + n_login))
+        if [ "$n_users" -ne 0 ] || [ "$n_login" -ne 0 ]; then
+            echo "    ${f#"$dir"/}: /Users/=$n_users login=$n_login"
+            LC_ALL=C grep -aoE -- "[[:print:]]*(/Users/|$login)[[:print:]]*" "$f" \
+                | head -20 | LC_ALL=C sed "s/$login/<login>/g; s/^/      /"
+        fi
+    done < "$list"
+    echo "- local-path check: files=$files /Users/=$total_users login=$total_login"
+    [ "$files" -gt 0 ] || return 2
+    [ "$total_users" -eq 0 ] && [ "$total_login" -eq 0 ]
+}
+
+# 同名のボリュームが開いていると、Finderの配置やマウント先が別の物に当たる。
+# 閉じるのは人で、この道具は閉じない。
+OPEN_VOLUMES=$(list_open_mx68k_volumes)
+if [ -n "$OPEN_VOLUMES" ]; then
+    echo "## MX68K release dmg: SETUP ERROR (a volume named MX68K is already open)"
+    echo "$OPEN_VOLUMES" | sed 's/^/- /'
+    echo "- hint: eject it in Finder, then run this script again (it does not eject volumes it did not open)"
+    exit 2
+fi
 
 # --- 1. Release build -----------------------------------------------------
 if [ "$DO_BUILD" -eq 1 ]; then
     echo "==> Release build (log: $BUILDLOG)"
+    # P1224: 開発用の情報(手元のパスを含む)を実行ファイルから外す。署名はこの後に
+    # Xcodeが行う。プロジェクトの設定は変えず、ここで渡すだけにする。
     xcodebuild -project "$XCODEPROJ" -scheme MX68K \
                -configuration Release -destination 'platform=macOS' \
+               DEPLOYMENT_POSTPROCESSING=YES STRIP_INSTALLED_PRODUCT=YES \
+               STRIP_STYLE=debugging \
                > "$BUILDLOG" 2>&1
     if [ $? -ne 0 ] || ! grep -q "BUILD SUCCEEDED" "$BUILDLOG"; then
         echo "## MX68K release dmg: FAIL (BUILD)"
@@ -144,7 +208,13 @@ echo "==> version: $VERSION -> $DMG"
 
 # --- 5. Staging directory (drag-and-drop installer layout with custom
 #        Finder background, P849) ------------------------------------------
-rm -rf "$STAGING"
+# P1224: Finderは背景画像の情報(.DS_Store)に、読み書き用dmgの場所も書き込む。
+# 材料と読み書き用dmgは、ログイン名の入らない一時の場所に置く。
+mkdir -p "$DISTDIR" || { echo "## MX68K release dmg: SETUP ERROR (cannot create $DISTDIR)"; exit 2; }
+WORKDIR=$(mktemp -d /private/tmp/mx68k-release.XXXXXX) \
+    || { echo "## MX68K release dmg: SETUP ERROR (cannot create a temporary directory)"; exit 2; }
+trap 'rm -rf "$WORKDIR"' EXIT
+STAGING="$WORKDIR/staging"
 mkdir -p "$STAGING/.background" || { echo "## MX68K release dmg: SETUP ERROR (cannot create $STAGING)"; exit 2; }
 cp -R "$APP" "$STAGING/" || { echo "## MX68K release dmg: SETUP ERROR (app copy failed)"; rm -rf "$STAGING"; exit 2; }
 ln -s /Applications "$STAGING/Applications" || { echo "## MX68K release dmg: SETUP ERROR (Applications symlink failed)"; rm -rf "$STAGING"; exit 2; }
@@ -156,7 +226,7 @@ cp "$PROJ/Scripts/dmg_background.png" "$STAGING/.background/dmg_background.png" 
 #        AppleScript, then convert to the final compressed read-only image
 #        (P849; previously a single `hdiutil create -format UDZO` step
 #        produced a plain, uncustomized Finder window). ---------------------
-RW_DMG="$DISTDIR/.MX68K-$VERSION-rw.dmg"
+RW_DMG="$WORKDIR/MX68K-$VERSION-rw.dmg"
 rm -f "$RW_DMG"
 echo "==> hdiutil create (UDRW, temporary — for Finder layout customization)"
 hdiutil create -volname "MX68K" -srcfolder "$STAGING" -ov -fs HFS+ -format UDRW "$RW_DMG"
@@ -169,7 +239,7 @@ fi
 
 echo "==> mount rw dmg and customize Finder window layout"
 MOUNT_OUT=$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" 2>&1)
-MOUNT_POINT=$(echo "$MOUNT_OUT" | grep -oE "/Volumes/[^ ]*" | tail -1)
+MOUNT_POINT=$(echo "$MOUNT_OUT" | parse_mount_point)
 if [ -z "$MOUNT_POINT" ]; then
     echo "## MX68K release dmg: FAIL (could not mount rw dmg for layout customization)"
     echo "$MOUNT_OUT"
@@ -181,7 +251,7 @@ fi
 # ★Code Review 1周目REVISE対応: osascriptのFinder自動化がTCC許可ダイアログで
 # ブロックしてハングした場合でも、マウント済みボリュームが残り続けて次回実行の
 # 冪等性を壊さないよう、trapで確実にdetachする(どの経路で終了してもtrapが効く)。
-trap 'hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1' EXIT
+trap 'hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1; rm -rf "$WORKDIR"' EXIT
 
 # ★P1005: hdiutil attach直後にFinderオートメーションを呼ぶと、Finderが
 # ボリュームをまだ認識していないため(-1728)で失敗することがある
@@ -257,7 +327,7 @@ rm -f "$SCPT_FILE"
 sync
 hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1
 sleep 1
-trap - EXIT
+trap 'rm -rf "$WORKDIR"' EXIT
 
 if [ "$OSASCRIPT_RC" -ne 0 ]; then
     if [ "$OSASCRIPT_RC" -ge 128 ]; then
@@ -282,6 +352,27 @@ rm -f "$RW_DMG"
 if [ "$HDIUTIL_RC" -ne 0 ] || [ ! -f "$DMG" ]; then
     echo "## MX68K release dmg: FAIL (hdiutil convert rc=$HDIUTIL_RC)"
     exit 1
+fi
+
+# --- 7b. 手元のパスとログイン名の点検(P1224) -------------------------------
+# Appleへ送る前に行い、0件でなければ送らずに終わる。--no-build / --no-notarize
+# の時も同じに行う。署名に入る氏名は対象外(仕組み上消せない)。
+echo "==> mount dmg and check for local paths (before notarization)"
+MOUNT_OUT=$(hdiutil attach "$DMG" -nobrowse -readonly 2>&1)
+MOUNT_POINT=$(echo "$MOUNT_OUT" | parse_mount_point)
+if [ -z "$MOUNT_POINT" ] || [ ! -d "$MOUNT_POINT/MX68K.app" ]; then
+    echo "## MX68K release dmg: FAIL (could not mount dmg for the local-path check)"
+    echo "$MOUNT_OUT"
+    [ -n "$MOUNT_POINT" ] && hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1
+    exit 3
+fi
+check_local_paths "$MOUNT_POINT" "$WORKDIR"
+PATHCHECK_RC=$?
+hdiutil detach "$MOUNT_POINT" >/dev/null 2>&1
+if [ "$PATHCHECK_RC" -ne 0 ]; then
+    echo "## MX68K release dmg: FAIL (local-path check rc=$PATHCHECK_RC; not submitted to Apple)"
+    echo "- dmg (do NOT publish): $DMG"
+    exit 3
 fi
 
 # --- 8. Notarize + staple ---------------------------------------------------
@@ -323,7 +414,7 @@ if [ "$DO_NOTARIZE" -eq 1 ]; then
     #   Developer ID` として accepted になることが実質的な合格基準。
     echo "==> mount dmg and spctl verify the .app inside (offline, post-staple)"
     MOUNT_OUT=$(hdiutil attach "$DMG" -nobrowse -readonly 2>&1)
-    MOUNT_POINT=$(echo "$MOUNT_OUT" | grep -oE "/Volumes/[^ ]*" | tail -1)
+    MOUNT_POINT=$(echo "$MOUNT_OUT" | parse_mount_point)
     if [ -z "$MOUNT_POINT" ] || [ ! -d "$MOUNT_POINT/MX68K.app" ]; then
         echo "## MX68K release dmg: FAIL (could not mount dmg or find MX68K.app inside)"
         echo "$MOUNT_OUT"

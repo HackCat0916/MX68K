@@ -101,6 +101,18 @@ void mx68k_floppyu_get_write_unit_stop(int32_t* mx_mask);
 // >=0 = VID/PID一致のUSBデバイス数 / -1 = IOKit照会失敗 / -2 = 非対応(iOS)。
 // 環境変数・通信状態とは無関係に動作する。設定画面の1秒周期表示用で、エミュレーションには影響しない。
 int32_t mx68k_floppyu_usb_device_present(void);
+// P1210 (D-6): じょいぽーとU君の利用設定(既定 false)とモード(P1223、0=NOTIFY[既定]・1=COMMAND)。
+// 設定値のみを更新し、反映はハードリセットで確定する(環境変数 MX68K_JOYPORTU_USB=1/0・
+// MX68K_JOYPORTU_MODE=notify/command が優先)。実装は Bridge/EmulatorBridge.c。
+void mx68k_set_joyportu_config(bool enabled, int32_t mode);
+// P1223: 今の接続のモード(0=NOTIFY・1=COMMAND)。状態3のときの表示用。
+int32_t mx68k_joyportu_get_mode(void);
+// P1210: じょいぽーとU君の状態。0=OFF/1=待機/2=接続処理中/3=接続中/4=接続失敗/5=故障停止/6=スライス実行中
+// /7=返事が無く、自動でつなぎ直し中。
+int32_t mx68k_joyportu_get_state(void);
+// P1210: じょいぽーとU君 USB存在検出(ポートを開かない)。>=0 = 一致数 / -1 = 照会失敗 / -2 = 非対応(iOS)。
+// 実装は Bridge/joyportu_usb.c。
+int32_t mx68k_joyportu_usb_device_present(void);
 // P488: MIDIボード(CZ-6BM1)の装着設定。既定 false。
 // P1143: 割込みレベルはinit/ハードリセットのラッチでMercury Unitの装着状態から自動導出する
 // (Mercury装着時はレベル2、未装着時はレベル4。実機CZ-6BM1のDIPSW 1-1 OFF/ON相当)。

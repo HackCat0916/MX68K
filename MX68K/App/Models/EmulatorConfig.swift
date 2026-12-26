@@ -127,6 +127,14 @@ struct InputConfig: Codable {
     var mouseEnabled: Bool = true         // マウスエミュレーション
     var mouseSensitivity: Double = 1.0    // 0.25〜3.0
     var mouseAbsolute: Bool = true        // P196: 絶対座標追従(ホストカーソルに追従)/ false=相対方式
+    // P1210 (D-6): じょいぽーとU君(USB、macOS のみ)を使う。既定 false。反映はハードリセットで確定する。
+    var joyportuEnabled: Bool = false
+    // P1223: じょいぽーとU君のモード。"notify"(普通のパッド、既定)/ "command"(サイバースティック)。
+    // 知らない値は notify として扱う。反映はハードリセットで確定する。
+    var joyportuMode: String = "notify"
+
+    /// ブリッジへ渡すモードの番号(0=notify・1=command)。
+    var joyportuModeValue: Int32 { joyportuMode == "command" ? 1 : 0 }
 
     init() {}   // init(from:) を書くとメンバワイズ init が消えるため必須
 
@@ -148,6 +156,10 @@ struct InputConfig: Codable {
         let s = try c.decodeIfPresent(Double.self, forKey: .mouseSensitivity) ?? 1.0
         mouseSensitivity  = min(max(s, 0.25), 3.0)
         mouseAbsolute     = try c.decodeIfPresent(Bool.self, forKey: .mouseAbsolute) ?? true
+        // P1210: 旧 config.json(キーなし)でも設定全体がリセットされないよう既定値補完する。
+        joyportuEnabled   = try c.decodeIfPresent(Bool.self, forKey: .joyportuEnabled) ?? false
+        // P1223: モードも同様に既定値補完する。
+        joyportuMode      = try c.decodeIfPresent(String.self, forKey: .joyportuMode) ?? "notify"
     }
 }
 
