@@ -77,7 +77,10 @@ struct MX68KiOSRootView: View {
     @State private var importError: String?
     /// P710 — 画面上ソフトキーボードの表示状態。所有者はこのルートビュー
     /// (`IOSSettingsBarButtons` へは `@Binding` で渡す)。
-    @State private var showSoftKeyboard = false
+    /// P1225(乙) — 環境変数 `MX68K_TEST_SHOW_SKBD=1` の時だけ、出した状態で始める(試験専用。
+    /// `simctl` に画面を押す命令が無く、キーボードを出した状態を自動で撮れないため)。
+    @State private var showSoftKeyboard =
+        ProcessInfo.processInfo.environment["MX68K_TEST_SHOW_SKBD"] == "1"
     /// P713 — FDD の Menu から「Select…」が選ばれたドライブ番号(nil = ピッカー非表示)。
     /// 所有者はこのルートビュー(`importError` / `showSoftKeyboard` と同じ流儀で
     /// `IOSSettingsBarButtons` へ `@Binding` で渡す)。FDD0/FDD1 で **1 つの状態を
@@ -123,6 +126,19 @@ struct MX68KiOSRootView: View {
     @State private var p839ChildSafeArea = EdgeInsets()
     @State private var p839BandFrame: CGRect = .zero
     @State private var p839BandSafeArea = EdgeInsets()
+    /// P1225(乙) — 上下配置(`stacked`)の帯の実測の高さ。機種や文字の大きさで行数が変わるので
+    /// (iPhone の縦では上の帯が2行に折り返す)決め打ちにしない。`stacked` でない間は最後の値を残す。
+    /// `topBandH` はゲスト画面の上端の計算に使う(メニューの分の空きより大きい時だけ効く)。
+    /// `bottomBandH` はログにだけ使う。
+    @State private var topBandH: CGFloat = DisplayViewport.minBandThickness
+    @State private var bottomBandH: CGFloat = DisplayViewport.minBandThickness
+    /// P1225(乙、診断専用) — 実際に描かれた枠(`.global`)。`[P1226-PORTRAIT]` にだけ使う。
+    @State private var p1226TopBandFrame: CGRect = .zero
+    @State private var p1226MetalFrame: CGRect = .zero
+    @State private var p1226BottomBandFrame: CGRect = .zero
+    /// P1225(乙) — iOS の文字の大きさの設定。上のメニューの高さがこれに比例して伸びるので、
+    /// ゲスト画面の上端(`stackedMenuReserve`)の計算に使う。
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         // P834(D-80) — GeometryReader を body 最上位へ移し、帯配置(else 分岐)と
@@ -138,6 +154,19 @@ struct MX68KiOSRootView: View {
                 // P834 — reservedSide 時のみ左右を帯幅ぶん縮め、その余白へ側方帯を置く。
                 EmulatorMetalView_iOS(viewModel: viewModel)
                     .padding(.horizontal, layout.placement == .reservedSide ? layout.sideWidth : 0)
+                    // P1225(乙) — 上下配置の時は、高さを 4:3 に縮めて、上のメニュー(FD0… の3項目)を
+                    // 開いても重ならない固定の位置に置く(外側の `ZStack(alignment: .top)` が上に揃える)。ビュー自体が 4:3 になるので、
+                    // 共有の `DisplayViewport.face()` は余白 0 を返す。
+                    // ★`if/else` で2つのビューに分けない —— 作り直しになり、描画の準備と
+                    //   キー入力の受け手が失われる。側方配置では値が `nil` と 0 で、今までと同じ。
+                    .frame(height: layout.placement == .stacked ? Self.stackedFaceHeight(container: rootGeo.size) : nil)
+                    .background(bandFrameProbe { frame in
+                        p1226MetalFrame = frame
+                        logPortraitGeometry(container: rootGeo.size, metal: frame, trigger: "metalFrame")
+                    })
+                    .padding(.top, layout.placement == .stacked
+                             ? Self.stackedMetalTop(container: rootGeo.size, topBandH: topBandH,
+                                                    menuReserve: Self.stackedMenuReserve(dynamicTypeSize)) : 0)
 
                 if viewModel.needsConfiguration {
                     // P706 §D-1 — BIOS 未設定時は設定画面を**全画面**で出す
@@ -163,8 +192,10 @@ struct MX68KiOSRootView: View {
                     //   「向き」ではなく「**どちらの軸に余白があるか**」で配置を決める
                     //   (§C-1)。判定には新しい幾何計算を作らず、レンダラが実際に使う
                     //   `DisplayViewport.face()` と同一の純関数を呼ぶ(単一情報源)。
-                    //   縦向きは `face().x == 0` により構造的に従来の上下配置を選ぶ ——
-                    //   縦向き用の特別扱いは 1 行も書かない。
+                    //   縦向きは `face().x == 0` により構造的に上下配置を選ぶ。
+                    // ★P1225(乙): 上下配置の時だけ、ゲスト画面を上寄り(開いたメニューのすぐ下)に置き、
+                    //   ソフトキーボードを状態表示1行分だけ上に置く。ここでも向きは見ず、
+                    //   同じ `layout.placement == .stacked` の判定だけを使う。
                     // ★P834(D-80): 4:3 に近い横長画面(iPad Pro 12.9 等)では左右・上下とも
                     //   余白が閾値未満になり、従来の上下配置は映像へ重なっていた。判定は
                     //   `DisplayViewport.bandLayout()` へ集約し、両軸とも不足する場合は
@@ -186,6 +217,11 @@ struct MX68KiOSRootView: View {
                     // **レイアウトに参加しない**(Metal ビューの寸法も `rootGeo.size` も
                     // 変えない)。これにより `DisplayViewport.face()` の入力が不変となり、
                     // P708 の帯配置はキーボードの表示/非表示にかかわらずビット同一になる。
+                    // P1225(乙) — 位置は、側方配置では画面の下端、上下配置では下端から
+                    // 状態表示1行分だけ上の固定の位置。状態表示の行が増えても動かさず、
+                    // 代わりに帯をキーボードより手前に描く(下の `zIndex`)。
+                    // ★帯の `VStack` の中へは移さない —— 回転のたびに作り直され、
+                    //   押したままにしている SHIFT 等が外れる。
                     ZStack(alignment: .bottom) {
                         // P714 — タッチ入力のオーバーレイ。
                         //
@@ -270,12 +306,32 @@ struct MX68KiOSRootView: View {
                                 VStack(spacing: 0) {
                                     topBand(canShowKeyboard: canShowKeyboard,
                                             canShowVirtualPad: canShowVirtualPad)
+                                        // P1225(乙) — 上の帯の高さ(高さ 0 は未確定なので捨てる)。
+                                        .background(bandFrameProbe { frame in
+                                            guard frame.height > 0 else { return }
+                                            topBandH = frame.height
+                                            p1226TopBandFrame = frame
+                                            logPortraitGeometry(container: rootGeo.size, topBand: frame,
+                                                                trigger: "topBandFrame")
+                                        })
                                     Spacer(minLength: 0)
                                     bottomBand
+                                        // P1225(乙、診断専用) — 下の帯の高さ。位置の計算には使わない。
+                                        .background(bandFrameProbe { frame in
+                                            guard frame.height > 0 else { return }
+                                            bottomBandH = frame.height
+                                            p1226BottomBandFrame = frame
+                                            logPortraitGeometry(container: rootGeo.size, bottomBand: frame,
+                                                                trigger: "bottomBandFrame")
+                                        })
                                 }
                             }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // P1225(乙) — 上下配置では、帯をソフトキーボードより手前に描く。文が出て
+                        // 状態表示が2行になった間も、CPU・MEM の行がキーボードに隠れない。
+                        // 変えるのは重なりの順だけで、並びは変えない(作り直しは起きない)。
+                        .zIndex(layout.placement == .stacked ? 1 : 0)
 
                         if showSoftKeyboard && canShowKeyboard {
                             // P760 — 側方ボタン帯を避ける。`leadingInset:` は帯の内部の
@@ -290,6 +346,8 @@ struct MX68KiOSRootView: View {
                             //   自動的に左右へ `sideW` ずつの余白が残る。
                             softKeyboardBand(containerSize: rootGeo.size, leadingInset: sideW, trailingInset: sideW,
                                              rootSafeArea: rootGeo.safeAreaInsets)
+                                // P1225(乙) — `.transition` より前に付ける(後だと、引っ込む動きが途中で切れる)。
+                                .padding(.bottom, Self.keyboardBottomInset(placement: layout.placement))
                                 .transition(.move(edge: .bottom))
                         }
                     }
@@ -298,9 +356,13 @@ struct MX68KiOSRootView: View {
                     //   置く場所ではない)。回転 / Stage Manager のリサイズ時だけ発火する。
                     //   ★`.onChange` は iOS 16 互換の**単一引数クロージャ形式**を使う
                     //     (iOS 17 の 2 引数形式は本ターゲットの deployment target 16.0 で使えない)。
-                    .onAppear { logBandGeometry(container: rootGeo.size) }
+                    .onAppear {
+                        logBandGeometry(container: rootGeo.size)
+                        logPortraitGeometry(container: rootGeo.size, trigger: "appear")
+                    }
                     .onChange(of: rootGeo.size) { newSize in
                         logBandGeometry(container: newSize)
+                        logPortraitGeometry(container: newSize, trigger: "size")
                     }
                     // P710 — トグル操作の 1 行。★ここで `showSoftKeyboard` を
                     // **書き換えない**(読むだけ)。表示可否は上の `if` の
@@ -424,6 +486,45 @@ struct MX68KiOSRootView: View {
     /// 閾値リテラルを 2 箇所に書くと「片方だけ直す」事故が必ず起きる(CR-7)。
     static func softKeyboardAvailable(width: CGFloat) -> Bool {
         width >= softKeyboardMinWidth
+    }
+
+    /// P1225(乙) — 上下配置の時のゲスト画面の高さ(幅いっぱいの 4:3)。
+    /// 切り上げるのは、端数で高さが足りずに幅が縮むのを防ぐため。
+    private static func stackedFaceHeight(container: CGSize) -> CGFloat {
+        ceil(container.width * 3 / 4)
+    }
+
+    /// P1225(乙) — 上のメニュー(FD0…・FD1… の3項目)を開いた時の下端までの空き。安全領域の上端から数える
+    /// (メニューは押したボタンの上端から開くので、上の帯の下端を基準にすると機種で足りなくなる)。
+    /// 値は iOS 27.2 のシミュレータ4機種で測った物をもとにした固定値: 1項目 42 が3つ分 +
+    /// 34(ボタンの上端まで・メニューの上下の余白・余裕)。標準の文字で 160。
+    /// 1項目の高さは文字の大きさに比例して伸びるが、「特大」(`.xxxLarge`)で止める ——
+    /// 伸ばし続けると、画面が元の真ん中より下がるため。標準(`.large`)より小さい設定でも、標準と同じ 160 で
+    /// 止める(小さい側のメニューの高さは測っていないので、空きを減らさない)。
+    private static func stackedMenuReserve(_ size: DynamicTypeSize) -> CGFloat {
+        let category = UIContentSizeCategory(min(max(size, .large), .xxxLarge))
+        let rowH = UIFontMetrics(forTextStyle: .body)
+            .scaledValue(for: 42, compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+        return 34 + 3 * rowH
+    }
+
+    /// P1225(乙) — 上下配置の時のゲスト画面の上端。メニューの分の空けた所に置く
+    /// (上の帯の実測の方が大きい時だけ実測を使う)。背が足りない時は、映像が下へはみ出さない方を優先する。
+    /// ★上限をソフトキーボードの上端にしない —— iOS 標準のキーボードで安全領域が縮んだ時に
+    ///   残りが負になり、画面が上へ跳ぶため。
+    private static func stackedMetalTop(container: CGSize, topBandH: CGFloat, menuReserve: CGFloat) -> CGFloat {
+        min(max(topBandH, menuReserve), max(0, container.height - stackedFaceHeight(container: container)))
+    }
+
+    /// P1225(乙) — 状態表示1行分の高さ。`statusLines` の文字(10pt の等幅。固定の大きさなので
+    /// iOS の文字の大きさの設定では変わらない)の1行 + `bottomBand` の `.padding(6)` の上下分 12。
+    private static let statusLineBandHeight: CGFloat =
+        ceil(UIFont.monospacedSystemFont(ofSize: 10, weight: .regular).lineHeight) + 12
+
+    /// P1225(乙) — ソフトキーボードの下に空ける高さ。上下配置の時だけの**固定値**で、
+    /// 状態表示の行が増えても変えない(ユーザーの指定: 状態表示に関わらず1行上)。
+    private static func keyboardBottomInset(placement: DisplayViewport.BandPlacement) -> CGFloat {
+        placement == .stacked ? statusLineBandHeight : 0
     }
 
     /// P714 §変更内容 3/4 — 仮想パッドを提示してよいか。**オーバーレイの自動非表示と
@@ -753,6 +854,34 @@ struct MX68KiOSRootView: View {
 
         // P837(診断専用) —— 分岐に依存せず無条件で出す(P835 の盲点対策)。
         logContentWidth()
+    }
+
+    /// P1225(乙、診断専用) —— 上下配置の位置を1行に出す。計算値(`faceH`・`menuReserve`・`metalTop`・`kbdInset`)と、
+    /// その元の実測(`topBandH`・`bottomBandH`)と、実際に描かれた枠(`.global` の minY,maxY)を並べる。
+    /// 測ったばかりの枠は引数で渡し、`@State` へ書いた直後の読み戻しに頼らない。
+    /// 側方配置でも出す(`mode=` で見分ける)。その時の上下の帯の枠と高さは最後に測った古い値なので、
+    /// 帯の判定は `mode=stacked` の行だけで行う。未計測の枠は 0 のまま出る。
+    /// 行が無い時は、同じ所から出る `[P708-BAND]` の有無で、ログ OFF か未到達かを見分ける。
+    private func logPortraitGeometry(container: CGSize, topBand: CGRect? = nil, metal: CGRect? = nil,
+                                     bottomBand: CGRect? = nil, trigger: String) {
+        let placement = DisplayViewport.bandLayout(container: container).placement
+        let stacked = placement == .stacked
+        let reserve = Self.stackedMenuReserve(dynamicTypeSize)
+        let topH = topBand?.height ?? topBandH
+        let bottomH = bottomBand?.height ?? bottomBandH
+        let top = topBand ?? p1226TopBandFrame
+        let face = metal ?? p1226MetalFrame
+        let bottom = bottomBand ?? p1226BottomBandFrame
+        let containerText = String(format: "container=%.1fx%.1f", container.width, container.height)
+        let computed = String(format: "faceH=%.1f topBandH=%.1f bottomBandH=%.1f menuReserve=%.1f metalTop=%.1f kbdInset=%.1f",
+                              stacked ? Self.stackedFaceHeight(container: container) : 0,
+                              topH, bottomH,
+                              stacked ? reserve : 0,
+                              stacked ? Self.stackedMetalTop(container: container, topBandH: topH, menuReserve: reserve) : 0,
+                              Self.keyboardBottomInset(placement: placement))
+        let frames = String(format: "topBand=(%.1f,%.1f) metal=(%.1f,%.1f) bottomBand=(%.1f,%.1f)",
+                            top.minY, top.maxY, face.minY, face.maxY, bottom.minY, bottom.maxY)
+        mx68k_log("[Swift][iOS][P1226-PORTRAIT] \(containerText) mode=\(placement) \(computed) \(frames) trigger=\(trigger)")
     }
 
     /// P837(D-80継続) —— SwiftUIのレイアウト計装(P835で機能しなかった)に頼らず、

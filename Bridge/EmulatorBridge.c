@@ -357,6 +357,7 @@ void mx68k_diag_note_chsize_call(void) {
 #include "../Core/px68k/x68k/tvram.h"
 #include "../Core/px68k/x68k/crtc.h"
 #include "../Core/px68k/x68k/palette.h"
+#include "fast_clear_xeij.h"             /* P1225: 高速クリアの時刻・範囲・見え方の式 */
 #include "../Core/px68k/x68k/bg.h"
 #include "../Core/px68k/x68k/ioc.h"
 #include "../Core/px68k/x68k/sysport.h"   /* P198: ステートセーブ/ロード用の SysPort[] */
@@ -1682,6 +1683,61 @@ static void p1153_load_bglatch(void) {
     }
 }
 
+/* P1225 (D-170): 高速クリアを XEiJ と同じ動きにする(始まり・終わりは垂直表示の先頭、
+ * 消去は1ラスタずつ、実行中のグラフィックは 0 番の色)。式は fast_clear_xeij.h。既定 ON、
+ * MX68K_DEBUG_FASTCLR_XEIJ=0 で今までの動き(フレーム末に開始・終了・一括消去、表示は普通)に戻る。
+ * 書込みはエミュレーションスレッドのみ。 */
+extern uint16_t Grp_LineBufSP_Tr[1024];   /* gvram.c で定義(gvram.h に宣言が無い) */
+static int      s_p1225_on = 1;
+static fc_state s_p1225_st;
+static int      s_p1225_ticked = 0;       /* このフレームで垂直表示の先頭を済ませたか */
+static uint32_t s_p1225_scry = 0;         /* 垂直表示の先頭で控えた縦スクロール(ページ0) */
+
+/* [P1225-FASTCLR] の計数。300 フレームごとに出して 0 に戻す(分母は frames・lines_drawn・r21_cmp)。
+ * req_frames=開始を判定する時に「要求あり・実行中でない」だったフレーム数、
+ * run_frames=表示行の末尾で実行中だったフレーム数、lines_code0=0 番の色の行を実際に作った回数、
+ * dur=開始から終了までを実際に数えたフレーム数(1・2 以外はどちらにも入れない。ends との差で分かる)。 */
+static struct {
+    unsigned frames, req_frames, starts, ends, run_frames, fallback;
+    unsigned lines_drawn, lines_code0;
+    unsigned gap[5];                      /* 開始から次の開始まで 1,2,3,4,5以上 */
+    unsigned dur[2];
+    unsigned r21_cmp, r21_diff;
+} s_p1225_n;
+/* 窓をまたいで残す生の値(それぞれ採取したフレーム番号つき) */
+static int      s_p1225_run_seen = 0;     /* このフレームの表示行で実行中を見たか */
+static int      s_p1225_last_start_f = -1;
+static uint16_t s_p1225_r20 = 0, s_p1225_r21 = 0, s_p1225_vc0 = 0, s_p1225_vc2 = 0;
+static int      s_p1225_track = 0;        /* 開始を見た消去が続いているか */
+static int      s_p1225_cmp_done = 0, s_p1225_diff_done = 0;   /* この消去で数えたか */
+static uint8_t  s_p1225_req_r21 = 0;      /* 要求を書いた時の R21 下位4ビット(開始時に逆算) */
+static unsigned s_p1225_r21_last_req = 0, s_p1225_r21_last_row = 0;
+static int      s_p1225_r21_last_f = -1;
+
+/* P1225: 環境変数 MX68K_DEBUG_FASTCLR_XEIJ を読む(p1153_load_bglatch と同型)。
+ * "0" と完全一致したときだけ無効。状態と計数も初期化する。 */
+static void p1225_load_fastclr(void) {
+    const char *env = getenv("MX68K_DEBUG_FASTCLR_XEIJ");
+    memset(&s_p1225_st, 0, sizeof(s_p1225_st));
+    memset(&s_p1225_n, 0, sizeof(s_p1225_n));
+    s_p1225_ticked = 0;
+    s_p1225_scry = 0;
+    s_p1225_run_seen = 0;
+    s_p1225_last_start_f = -1;
+    s_p1225_track = s_p1225_cmp_done = s_p1225_diff_done = 0;
+    s_p1225_r21_last_f = -1;
+    if (env == NULL || env[0] == '\0') {
+        s_p1225_on = 1;
+        debug_log("[P1225-CFG] fastclr_xeij=%d env=(unset) default=on\n", s_p1225_on);
+    } else if (strcmp(env, "0") == 0) {
+        s_p1225_on = 0;
+        debug_log("[P1225-CFG] fastclr_xeij=%d env=\"%s\" opt-out\n", s_p1225_on, env);
+    } else {
+        s_p1225_on = 1;
+        debug_log("[P1225-CFG] fastclr_xeij=%d env=\"%s\" default=on\n", s_p1225_on, env);
+    }
+}
+
 /* P1102 (D-126-b/D-129): DMAC ch0(FDC 外部要求)の DMA_Exec(0) 呼出しペース。
  * LINE  = 走査線末尾で 1 回(P1102 段階1までの挙動。"line"/"0" で明示指定するオプトアウト)。
  * 16US  = ゲスト時間 16µs(usedclk 160 = 0.1µs 単位)ごとに 1 回。実機 2HD MFM の
@@ -1941,6 +1997,9 @@ int mx68k_init(void) {
 
     /* P1153: BG0/BG1 スクロールのラインラッチ(既定 ON、MX68K_DEBUG_BGSCROLL_LATCH=0 でオプトアウト)。 */
     p1153_load_bglatch();
+
+    /* P1225 (D-170): 高速クリアを XEiJ と同じ動きにする(既定 ON、MX68K_DEBUG_FASTCLR_XEIJ=0 でオプトアウト)。 */
+    p1225_load_fastclr();
 
     /* P1102: DMAC ch0 の呼出しペース(既定 line = 現行どおり走査線ごと)。 */
     p1102_load_dma0_pace();
@@ -4857,6 +4916,105 @@ static void p1222_autorepro_fdd_tick(void) {
 }
 #endif
 
+/* P1225: 消去が始まった時の記録(ON・OFF 共通)。CRTC_FastClr を立てた直後に呼ぶ。
+ * 要求時の R21 をここで1回だけ控えるのは、実行中に動作ポートへ書くと Core がマスクを固定し直すため。 */
+static void p1225_note_start(void) {
+    int f = g_mx68k_frame_num;
+    s_p1225_n.starts++;
+    if (s_p1225_last_start_f >= 0 && f > s_p1225_last_start_f) {
+        int gap = f - s_p1225_last_start_f;
+        s_p1225_n.gap[(gap >= 5) ? 4 : gap - 1]++;
+    }
+    s_p1225_last_start_f = f;
+    s_p1225_r20 = (uint16_t)((CRTC_Regs[0x28] << 8) | CRTC_Regs[0x29]);
+    s_p1225_r21 = (uint16_t)((CRTC_Regs[0x2a] << 8) | CRTC_Regs[0x2b]);
+    s_p1225_vc0 = (uint16_t)((VCReg0[0] << 8) | VCReg0[1]);
+    s_p1225_vc2 = (uint16_t)((VCReg2[0] << 8) | VCReg2[1]);
+    s_p1225_req_r21 = fc_r21_from_mask(CRTC_FastClrMask);
+    s_p1225_track = 1;
+    s_p1225_cmp_done = s_p1225_diff_done = 0;
+}
+
+/* P1225: 消去が終わった時の記録(ON・OFF 共通)。 */
+static void p1225_note_end(void) {
+    s_p1225_n.ends++;
+    if (s_p1225_track) {
+        int dur = g_mx68k_frame_num - s_p1225_last_start_f;
+        if (dur == 1 || dur == 2) s_p1225_n.dur[dur - 1]++;
+    }
+    s_p1225_track = 0;
+}
+
+/* P1225: 開始を判定する直前に、要求の有無を数える(ON・OFF 共通、1フレームに1回)。 */
+static void p1225_note_req(void) {
+    if ((CRTC_Mode & 2) && !CRTC_FastClr) s_p1225_n.req_frames++;
+}
+
+/* P1225: 垂直表示の先頭(1フレームに1回)。縦スクロールを控え、消去の開始・終了を進める。 */
+static void p1225_vdisp_start(void) {
+    int ev;
+    s_p1225_ticked = 1;
+    s_p1225_scry = GrphScrollY[0];
+    p1225_note_req();
+    ev = fc_vdisp_tick(&s_p1225_st, CRTC_Regs[0x29], &CRTC_Mode, &CRTC_FastClr);
+    if (ev == FC_EV_START) {
+        p1225_note_start();
+#if P534_ENABLE
+        s_p534_fcfire++;   /* P534 [P534-GVWCOL]: 高速クリアの発火数(今までの側と同じ計数) */
+#endif
+    } else if (ev == FC_EV_END) {
+        p1225_note_end();
+    }
+}
+
+/* P1225: 走査線の末尾(その行を描いた後)。実行中なら、R21 の食い違いを数え、ON の時は1行を消す。
+ * VLINE は 31kHz インターレースなどで XEiJ の行と違うので使わず、表示の先頭からの本数で求める。 */
+static void p1225_line_end(int vl) {
+    if (!CRTC_FastClr) return;
+    if (vl < (int)CRTC_VSTART || vl >= (int)CRTC_VEND) return;
+    s_p1225_run_seen = 1;
+    /* 1024×1024 は R21 を使わないので比べない(r21_cmp にも入れない) */
+    if (s_p1225_track && !fc_is_1024(CRTC_Regs[0x28])) {
+        unsigned row_r21 = CRTC_Regs[0x2b] & 15u;
+        if (!s_p1225_cmp_done) { s_p1225_cmp_done = 1; s_p1225_n.r21_cmp++; }
+        if (row_r21 != s_p1225_req_r21) {
+            if (!s_p1225_diff_done) { s_p1225_diff_done = 1; s_p1225_n.r21_diff++; }
+            s_p1225_r21_last_req = s_p1225_req_r21;
+            s_p1225_r21_last_row = row_r21;
+            s_p1225_r21_last_f   = g_mx68k_frame_num;
+        }
+    }
+    if (s_p1225_on) {
+        uint32_t row = fc_row(CRTC_Regs[0x29], (uint32_t)(vl - (int)CRTC_VSTART), s_p1225_st.parity);
+        fc_clear_row(GVRAM, row, s_p1225_scry, GrphScrollX[0], TextDotX,
+                     CRTC_Regs[0x2b], CRTC_Regs[0x28]);
+    }
+}
+
+/* P1225: フレームの集計。300 フレームごとに [P1225-FASTCLR] を1行出す(ON・OFF のどちらでも)。
+ * r20・r21・vc0・vc2 は last_start_f の時の生の値、r21_last は (要求時, 行の値, フレーム)。
+ * parity は最後の垂直表示の先頭の値(OFF の時は進めないので 0)。 */
+static void p1225_frame_end(void) {
+    s_p1225_n.frames++;
+    if (s_p1225_run_seen) s_p1225_n.run_frames++;
+    s_p1225_run_seen = 0;
+    if ((g_mx68k_frame_num % 300) != 0) return;
+    debug_log("[P1225-FASTCLR] f=%d enabled=%d frames=%u req_frames=%u starts=%u ends=%u run_frames=%u "
+              "lines_drawn=%u lines_code0=%u gap[1,2,3,4,5+]=%u,%u,%u,%u,%u dur[1,2]=%u,%u fallback=%u "
+              "r20=0x%04x r21=0x%04x vc0=0x%04x vc2=0x%04x parity=%u last_start_f=%d "
+              "r21_cmp=%u r21_diff=%u r21_last=(%x,%x,%d)\n",
+              g_mx68k_frame_num, s_p1225_on, s_p1225_n.frames, s_p1225_n.req_frames,
+              s_p1225_n.starts, s_p1225_n.ends, s_p1225_n.run_frames,
+              s_p1225_n.lines_drawn, s_p1225_n.lines_code0,
+              s_p1225_n.gap[0], s_p1225_n.gap[1], s_p1225_n.gap[2], s_p1225_n.gap[3], s_p1225_n.gap[4],
+              s_p1225_n.dur[0], s_p1225_n.dur[1], s_p1225_n.fallback,
+              (unsigned)s_p1225_r20, (unsigned)s_p1225_r21, (unsigned)s_p1225_vc0, (unsigned)s_p1225_vc2,
+              (unsigned)s_p1225_st.parity, s_p1225_last_start_f,
+              s_p1225_n.r21_cmp, s_p1225_n.r21_diff,
+              s_p1225_r21_last_req, s_p1225_r21_last_row, s_p1225_r21_last_f);
+    memset(&s_p1225_n, 0, sizeof(s_p1225_n));
+}
+
 void mx68k_run_frame(void) {
     p918_test_reset_maybe_arm();
 #if defined(MX68K_JPU_AUTOREPRO)
@@ -5424,6 +5582,7 @@ void mx68k_run_frame(void) {
      * exec ループ直前で1回。以降 draw_line が表示行を per-scanline で描き込む。 */
     mx68k_render_begin();
     p1222_spoff_frame_begin();   /* P1222: COMMAND で接続中か(1フレームに1回だけ判定) */
+    s_p1225_ticked = 0;          /* P1225: このフレームの垂直表示の先頭はまだ */
 
     do {
         /* P385: 1反復が走査線境界を跨がないようクランプする。参照実装(px68k :366 /
@@ -5523,6 +5682,9 @@ void mx68k_run_frame(void) {
                 VLINE = (int32_t)-1;
             VLINEBG = VLINE;
             x68k_vline = vl;
+            /* P1225: 垂直表示の先頭。VDISP の割込みとこの行の CPU 実行より前に置き、
+             * ゲストが読む VDISP と動作ポート bit1 を同時に変える。 */
+            if (s_p1225_on && !s_p1225_ticked && vl >= (int)CRTC_VSTART) p1225_vdisp_start();
             /* P1153: BG スクロールをラスタ割込み・CPU 実行より前に採取(有効/無効にかかわらず常時) */
             s_p1153_bg0x = BG0ScrollX; s_p1153_bg0y = BG0ScrollY;
             s_p1153_bg1x = BG1ScrollX; s_p1153_bg1y = BG1ScrollY;
@@ -6136,6 +6298,7 @@ void mx68k_run_frame(void) {
                     BG1ScrollX = p1153_live_bg1x; BG1ScrollY = p1153_live_bg1y;
                 }
             }
+            p1225_line_end(vl);   /* P1225: 高速クリアの1行の消去(描いた後)と記録 */
             mx68k_fdlat_tick_line(g_p641_frame_clocks_10m, vl, vline_total_val);   /* P940: ゲスト時間加算(OFF 時即 return) */
             mx68k_fdseek_tick_line(g_p641_frame_clocks_10m, vl, vline_total_val);  /* P1169: Seek 完了待ちの解放判定 */
             vl++;
@@ -7382,7 +7545,11 @@ void mx68k_run_frame(void) {
      *       MPX68K X68000 Shared/px68k/x11/winx68k.cpp:577-592（byte 一致）。
      * MX はループを Bridge に再実装した際にこのブロックを移植し損ねていた
      * (Core/px68k/winx68k.c は 46 行スタブ)。結果 CRTC_FastClr は永久に 0、
-     * CRTC_Mode bit1 は永久に 1、GVRAM_FastClear() は呼び出し元ゼロ。 */
+     * CRTC_Mode bit1 は永久に 1、GVRAM_FastClear() は呼び出し元ゼロ。
+     *
+     * P1225 (D-170): 既定では、開始・終了は垂直表示の先頭(p1225_vdisp_start)、消去は
+     * 行ごと(p1225_line_end)で行う。下の px68k 系と同じ一括の処理は
+     * MX68K_DEBUG_FASTCLR_XEIJ=0 の時だけ通す。 */
 #if P468_ENABLE
     /* [P468-FCPOLL] D-35症状2: [P467-FASTCLR] が 0 行だったという既存の解釈
      * (「条件が一度も真にならなかった」)にポジティブコントロールを与える分母。
@@ -7398,16 +7565,27 @@ void mx68k_run_frame(void) {
                   ((CRTC_Mode & 2) != 0) ? 1 : 0, (int)CRTC_FastClr);
     }
 #endif
-    if (CRTC_Mode & 2) {            /* 高速クリア要求が出ているときだけ動く */
+    if (s_p1225_on) {
+        /* P1225: 取りこぼしの保険。CRTC_VSTART が範囲外などで、このフレームに垂直表示の先頭が
+         * 来なかった時はここで進める(無いと、bit1 を待つゲストが止まる。P218 と同じ形)。 */
+        if (!s_p1225_ticked) {
+            s_p1225_n.fallback++;
+            p1225_vdisp_start();
+        }
+    } else if (CRTC_Mode & 2) {     /* 高速クリア要求が出ているときだけ動く */
+        p1225_note_req();
         if (CRTC_FastClr) {         /* FastClr=1 且つ CRTC_Mode&2 なら 終了 */
             CRTC_FastClr--;
-            if (!CRTC_FastClr)
+            if (!CRTC_FastClr) {
                 CRTC_Mode &= 0xfd;
+                p1225_note_end();
+            }
         } else {                    /* FastClr 開始 */
             if (CRTC_Regs[0x29] & 0x10)
                 CRTC_FastClr = 1;
             else
                 CRTC_FastClr = 2;
+            p1225_note_start();
             TVRAM_SetAllDirty();
 #if P534_ENABLE
             /* P534 [P534-GVWCOL]: 高速クリアの発火数。P467_ENABLE の値に
@@ -7449,6 +7627,7 @@ void mx68k_run_frame(void) {
 #endif
         }
     }
+    p1225_frame_end();   /* P1225: [P1225-FASTCLR] の集計 */
 }
 
 // ---- FDD ----
@@ -10743,8 +10922,17 @@ static void mx68k_draw_display_line(void) {
         // mode = VCReg0[1]&3 (0=16c, 1/2=256c, 3=65536c), &4=1024dot。各ページは VCReg2[1] bit で gate、
         // 優先度は VCReg1[1] の 2bit フィールド、最初に描くページのみ opaq=1(不透明ベース)。
         // SP(特殊優先)/TR(半透明)変種は未対応(follow-up)。
+        s_p1225_n.lines_drawn++;
         if (VCReg2[1] & 0x0F) {   // いずれかのグラフィックページ有効
-            switch (VCReg0[1] & 3) {
+            if (s_p1225_on && CRTC_FastClr) {
+                // P1225 (D-170): 高速クリアの実行中は、全ページが 0 番の色に見える(XEiJ と同じ)。
+                // ページの有効・パレット・優先順位・テキストとスプライトは今のまま。
+                sp_active = fc_code0_row(fc_code0_kind(VCReg0[1], VCReg2[0], VCReg2[1]),
+                                         GrphPal32[0], TextDotX, disp_w,
+                                         Grp_LineBuf32, Grp_LineBuf32SP, Grp_LineBuf32SP2,
+                                         Grp_LineBufSP_Tr);
+                s_p1225_n.lines_code0++;
+            } else switch (VCReg0[1] & 3) {
                 case 0: // 16 色
                     if (VCReg0[1] & 4) {          // 1024 dot 高解像
                         Grp_DrawLine4h();

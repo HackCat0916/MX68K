@@ -466,6 +466,7 @@ iOS版にはメニューバー・キーボードショートカットが無く�
 - **仮想パッド** — 画面上のジョイスティックとトリガーボタンでジョイスティック入力を行います。画面幅が選択中のトリガーボタンのサイズに対して足りない場合（iPhone縦向きでサイズを大きくしたときなど）は表示されません。
 - **タッチマウス** — 有効にすると画面全体がトラックパッドになります（1本指ドラッグ=マウス移動、1本指タップ=左クリック、2本指タップ=右クリック）。タッチマウスが有効な間は仮想パッドは表示されません。
 - **ソフトウェアキーボード** — iPadやiPhone横向きなど、十分な画面幅がある場合に画面下部へ重ねて表示できます。通常キーは押し続けるとキーリピートします。
+- **縦向きの表示** — iPhone・iPadを縦に持つと、ゲーム画面は上寄りの、画面上のメニューを開いても重なりにくい位置に出ます。iPadのソフトウェアキーボードは、状態表示の1行上に出ます。確かめたのはiPad mini 1台で、iPhoneの実機ではまだ確かめていません。iOSの文字サイズを大きくしていると、ゲーム画面がメニューや状態表示に重なることがあります。
 - **物理キーボード** — Bluetooth等で接続したハードウェアキーボードから入力できます（押し続けるとキーリピートします）。
 
 仮想パッドの不透明度・トリガーボタンのサイズ（Small/Medium/Large）・A/Bボタンの連射（オートファイア）・A/Bボタンの入れ替え、およびソフトウェアキーボードの不透明度は、設定画面「Hardware」タブの「タッチ操作」セクションで変更できます（即時反映）。
@@ -509,6 +510,7 @@ In portrait, the control buttons run along the top of the screen and the status 
 - **Virtual Pad** — an on-screen joystick with trigger buttons for joystick input. It is not shown when the screen is too narrow for the selected trigger-button size (e.g. an iPhone in portrait with a larger button size).
 - **Touch Mouse** — when enabled, the whole screen acts as a trackpad (one-finger drag = move the mouse, one-finger tap = left click, two-finger tap = right click). The virtual pad is hidden while the touch mouse is enabled.
 - **Software Keyboard** — can be overlaid at the bottom of the screen when it is wide enough, e.g. on iPad or an iPhone in landscape. Regular keys repeat while held down.
+- **Portrait layout** — when you hold an iPhone or iPad in portrait, the game screen is placed toward the top, at a position where the on-screen menus are unlikely to overlap it when opened. On iPad, the software keyboard appears one line above the status display. This has been checked on one iPad mini; it has not been checked on a physical iPhone yet. If you use a large iOS text size, the game screen may overlap the menus or the status display.
 - **Physical Keyboard** — you can type on a hardware keyboard connected via Bluetooth etc. (holding a key down repeats it).
 
 The virtual pad's opacity, the trigger-button size (Small/Medium/Large), A/B auto-fire, A/B button swap, and the software keyboard's opacity can be changed in the "Touch Controls" section of the "Hardware" settings tab (changes apply immediately).
