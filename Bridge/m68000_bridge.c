@@ -26,6 +26,7 @@
 #include "mx_cpu_musashi.h"            /* P868: Musashiバックエンド(Musashi本体のヘッダは含めない——P867のinclude規約) */
 #include "floppyu_fdc_passthrough_probe.h"   /* P1123: OPM データ書込みフック(ふろっぴU君の強制READY 中継) */
 #include "../Core/px68k/fmgen/fmg_wrap.h"   /* P1135 (D-135): OPM_Read() 副作用なし読取り */
+#include "mercury_irqedge.h"           /* P1234 (D-171): Mercury FM の割込み要求を線の 0→1 だけにする判定(fmg_wrap.h の後に置く) */
 #include <string.h>                    /* P47-D: リセット用の memset */
 #include <stdio.h>                     /* P214-R2: プローブの1行サマリ用 snprintf */
 #include <time.h>                      /* P518: p424_now_ns() 用の clock_gettime/struct timespec */
@@ -2637,6 +2638,194 @@ static void p1190_opmlog_note(uint8_t reg, uint8_t v)
                         mx_cpu_get_pc(), (uint8_t)((mx_cpu_get_sr() >> 8) & 7), num, den);
 }
 #endif
+
+/* ====================================================================
+ *  P1234 (D-171): Mercury Unit の FM 音源の割込み要求を、線の 0→1 だけにする。
+ *
+ *  $27 の実書込みの間、および線が立ったままの走査線のタイマ処理の間だけ $29(割込みの出口)を
+ *  閉じ、すぐゲストの値へ戻す(判定と根拠は mercury_irqedge.h)。要求を出してから取り消すのでは
+ *  なく Mcry_Int() 自体が呼ばれないので、割込み線・停止解除・残りサイクルには触れない。
+ *  既定 ON。環境変数 MX68K_DEBUG_MCRY_IRQEDGE=0 で直す前の動き(計数だけ行う)。
+ *  すべて g_mercury_installed の内側 — 未装着(既定)時は挙動不変。
+ *  既知の制限: DMA による OPN への書込みは控えに載らない(mercury_opn_shadow.h と同じ)。
+ *
+ *  [P1234-MCRYIRQ]: リセット以後の累計値。300 フレームごと、変化があった時だけ(初回は必ず)出す。
+ *    gap の時刻は CPU の実行の区切りより細かくは分からない。フラグが立っている間の満了は
+ *    チップが無視するので数えられない(st_lines で気づける)。
+ * ==================================================================== */
+#define P1234_LOG_MAX 200u
+#define P1234_IRQ     4                /* Core:x68k/mercury.c の MCRY_IRQ */
+extern uint64_t g_mx68k_guest_ns;      /* 定義は EmulatorBridge.c(P1139) */
+
+static int      s_p1234_on = 1;
+static int      s_p1234_ctl_hit = 0;           /* いまの書込みが $27 のデータか */
+static uint8_t  s_p1234_ctl_slot = 0;          /* 書込み直前の要求の枠 */
+static int      s_p1234_tmr_closed = 0;        /* 走査線の処理のために出口を閉じたか */
+static uint8_t  s_p1234_tmr_st = 0, s_p1234_tmr_slot = 0;
+static uint32_t s_p1234_ovf_a = 0, s_p1234_ovf_b = 0, s_p1234_st_lines = 0, s_p1234_held = 0;
+static uint32_t s_p1234_req_tmr = 0, s_p1234_req_ctl = 0, s_p1234_ctl = 0;
+static uint32_t s_p1234_iack = 0, s_p1234_iack_f0 = 0, s_p1234_iack_fa = 0, s_p1234_iack_fb = 0;
+static uint32_t s_p1234_r27[256];              /* $27 へ書かれた値ごとの回数 */
+static uint32_t s_p1234_gap[5];                /* <0.5 / 0.5〜2 / 2〜5 / 5〜8 / ≥8 ms */
+static uint64_t s_p1234_gap_prev = 0;
+static uint32_t s_p1234_gap_last = 0;
+static uint32_t s_p1234_logged = 0;
+static int      s_p1234_last_frame = -1;
+static uint64_t s_p1234_last_sum = UINT64_MAX;  /* UINT64_MAX = まだ1行も出していない */
+
+/* $29 のゲストの値。一度も書かれていなければチップのリセット時の値。 */
+static uint8_t p1234_r29(void)
+{
+    return g_mcry_opn_written[MCRY_IE_REG_GATE] ? g_mcry_opn_shadow[MCRY_IE_REG_GATE]
+                                                : (uint8_t)MCRY_IE_GATE_INIT;
+}
+
+/* 実行中のチャンク内の位置まで含めたゲスト時刻[µs](p1190_opmlog_note と同じ式)。 */
+static uint64_t p1234_now_us(void)
+{
+    uint64_t us = g_mx68k_guest_ns / 1000u;
+    if (s_p657_in_execute && s_p976_clk_num > 0 && s_p976_clk_den > 0) {
+        int32_t done = mx_cpu_cycles_done();
+        int32_t raw  = s_p657_exec_consumed + (done > 0 ? done : 0);
+        if (raw > 0) us += ((uint64_t)raw * (uint64_t)s_p976_clk_den) / (uint64_t)s_p976_clk_num;
+    }
+    return us;
+}
+
+/* 起動とハードリセットの両方で p1142_mcry_cmdreg_reset() の次に呼ぶ。 */
+void p1234_reset(void)
+{
+    const char *env = getenv("MX68K_DEBUG_MCRY_IRQEDGE");
+    s_p1234_on = (env != NULL && strcmp(env, "0") == 0) ? 0 : 1;
+    s_p1234_ctl_hit = 0; s_p1234_ctl_slot = 0;
+    s_p1234_tmr_closed = 0; s_p1234_tmr_st = 0; s_p1234_tmr_slot = 0;
+    s_p1234_ovf_a = s_p1234_ovf_b = s_p1234_st_lines = s_p1234_held = 0;
+    s_p1234_req_tmr = s_p1234_req_ctl = s_p1234_ctl = 0;
+    s_p1234_iack = s_p1234_iack_f0 = s_p1234_iack_fa = s_p1234_iack_fb = 0;
+    memset(s_p1234_r27, 0, sizeof(s_p1234_r27));
+    memset(s_p1234_gap, 0, sizeof(s_p1234_gap));
+    s_p1234_gap_prev = 0; s_p1234_gap_last = 0;
+    s_p1234_logged = 0; s_p1234_last_frame = -1; s_p1234_last_sum = UINT64_MAX;
+    debug_log("[P1234-CFG] irqedge=%d env=%s\n", s_p1234_on, env ? env : "(unset)");
+}
+
+/* 直近のゲストの書込み値。未書込みは "--"。 */
+static const char *p1234_regstr(char *buf, size_t n, int reg)
+{
+    if (g_mcry_opn_written[reg]) snprintf(buf, n, "%02x", (unsigned)g_mcry_opn_shadow[reg]);
+    else                         snprintf(buf, n, "--");
+    return buf;
+}
+
+static void p1234_log_maybe(void)
+{
+    uint64_t sum;
+    char r24[4], r25[4], r26[4], r27[4], r29[4], top[80];
+    int  k, i, len = 0;
+    uint8_t used[256];
+    if (g_mx68k_frame_num == s_p1234_last_frame) return;
+    s_p1234_last_frame = g_mx68k_frame_num;
+    if (g_mx68k_frame_num % 300 != 0 || s_p1234_logged >= P1234_LOG_MAX) return;
+    sum = (uint64_t)s_p1234_ovf_a + s_p1234_ovf_b + s_p1234_st_lines + s_p1234_held
+        + s_p1234_req_tmr + s_p1234_req_ctl + s_p1234_ctl + s_p1234_iack;
+    if (sum == s_p1234_last_sum) return;   /* どれも減らない累計なので、和が同じ=変化なし */
+    s_p1234_last_sum = sum;
+    s_p1234_logged++;
+    memset(used, 0, sizeof(used));
+    top[0] = '\0';
+    for (k = 0; k < 4; k++) {              /* $27 の値の上位4種 */
+        int best = -1;
+        for (i = 0; i < 256; i++)
+            if (!used[i] && s_p1234_r27[i] && (best < 0 || s_p1234_r27[i] > s_p1234_r27[best])) best = i;
+        if (best < 0) break;
+        used[best] = 1;
+        len += snprintf(top + len, sizeof(top) - (size_t)len, "%s%02x:%u",
+                        k ? "," : "", (unsigned)best, s_p1234_r27[best]);
+    }
+    debug_log("[P1234-MCRYIRQ] f=%d gus=%llu fix=%d ovfA=%u ovfB=%u st_lines=%u"
+              " req_tmr=%u req_ctl=%u ctl=%u iack=%u iack_f0=%u iack_fA=%u iack_fB=%u held=%u"
+              " r24=%s r25=%s r26=%s r27=%s r27n=%s r29=%s"
+              " gap(<0.5/0.5-2/2-5/5-8/>=8ms)=%u/%u/%u/%u/%u gap_last_us=%u\n",
+              g_mx68k_frame_num, (unsigned long long)(g_mx68k_guest_ns / 1000u), s_p1234_on,
+              s_p1234_ovf_a, s_p1234_ovf_b, s_p1234_st_lines,
+              s_p1234_req_tmr, s_p1234_req_ctl, s_p1234_ctl,
+              s_p1234_iack, s_p1234_iack_f0, s_p1234_iack_fa, s_p1234_iack_fb, s_p1234_held,
+              p1234_regstr(r24, sizeof(r24), 0x24), p1234_regstr(r25, sizeof(r25), 0x25),
+              p1234_regstr(r26, sizeof(r26), 0x26), p1234_regstr(r27, sizeof(r27), 0x27),
+              top[0] ? top : "--", p1234_regstr(r29, sizeof(r29), 0x29),
+              s_p1234_gap[0], s_p1234_gap[1], s_p1234_gap[2], s_p1234_gap[3], s_p1234_gap[4],
+              s_p1234_gap_last);
+}
+
+/* 書込み関数の実書込み(Memory_WriteB/W)の直前と直後に対で呼ぶ。控えとレジスタ番号は
+ * p491_mercury_opn_shadow_note() が先に更新済み。装着時だけ呼ぶこと。 */
+static void p1234_ctl_pre(uint32_t addr, uint32_t val, int is_word)
+{
+    uint32_t a = is_word ? (addr & 0x00FFFFFEu) + 1u : (addr & 0x00FFFFFFu);
+    s_p1234_ctl_hit = mcry_ie_is_ctl(a, g_mcry_opn_curreg[0]);
+    if (s_p1234_ctl_hit) {
+        s_p1234_ctl++;
+        s_p1234_r27[val & 0xFFu]++;
+        s_p1234_ctl_slot = IRQH_IRQ[P1234_IRQ];
+        if (s_p1234_on) mcry_ie_set_gate(0, g_mcry_opn_curreg[0]);
+    }
+}
+static void p1234_ctl_post(void)
+{
+    if (s_p1234_ctl_hit) {
+        if (s_p1234_on) mcry_ie_set_gate(p1234_r29(), g_mcry_opn_curreg[0]);
+        if (!s_p1234_ctl_slot && IRQH_IRQ[P1234_IRQ]) s_p1234_req_ctl++;
+        s_p1234_ctl_hit = 0;
+    }
+}
+
+/* 走査線ごとの Mcry_PreUpdate() の直前と直後に対で呼ぶ(EmulatorBridge.c)。装着時だけ呼ぶこと。
+ * M288_Read(0) はステータスを返すだけで状態を変えない(Core:fmgen/fmg_wrap.cpp:213-222)。 */
+void p1234_timer_pre(void)
+{
+    uint8_t r29 = p1234_r29();
+    s_p1234_tmr_st   = (uint8_t)(M288_Read(0) & 3u);
+    s_p1234_tmr_slot = IRQH_IRQ[P1234_IRQ];
+    s_p1234_tmr_closed = 0;
+    if (s_p1234_tmr_st) s_p1234_st_lines++;
+    if (s_p1234_on && mcry_ie_line(s_p1234_tmr_st, r29)) {
+        s_p1234_held++;
+        s_p1234_tmr_closed = 1;
+        mcry_ie_set_gate(0, g_mcry_opn_curreg[0]);
+    }
+}
+void p1234_timer_post(void)
+{
+    uint8_t rise;
+    if (s_p1234_tmr_closed) mcry_ie_set_gate(p1234_r29(), g_mcry_opn_curreg[0]);
+    s_p1234_tmr_closed = 0;
+    rise = (uint8_t)(M288_Read(0) & 3u & ~s_p1234_tmr_st);
+    if (rise & 1u) s_p1234_ovf_a++;
+    if (rise & 2u) s_p1234_ovf_b++;
+    if (!s_p1234_tmr_slot && IRQH_IRQ[P1234_IRQ]) s_p1234_req_tmr++;
+    p1234_log_maybe();
+}
+
+/* 割込みの受付。my_irqh_callback() が枠を消す前に呼ぶ(読むだけ)。
+ * A・B の両方が立っていれば fA と fB の両方に数える。 */
+static void p1234_on_iack(int32_t level)
+{
+    uint8_t  st;
+    uint64_t now;
+    if (!g_mercury_installed || (level & 7) != P1234_IRQ) return;
+    st  = (uint8_t)(M288_Read(0) & 3u);
+    now = p1234_now_us();
+    if (s_p1234_iack) {                    /* 間隔は2回目の受付から */
+        uint64_t d = (now >= s_p1234_gap_prev) ? now - s_p1234_gap_prev : 0u;
+        s_p1234_gap[d < 500u ? 0 : d < 2000u ? 1 : d < 5000u ? 2 : d < 8000u ? 3 : 4]++;
+        s_p1234_gap_last = (uint32_t)d;
+    }
+    s_p1234_gap_prev = now;
+    s_p1234_iack++;
+    if (!st)     s_p1234_iack_f0++;
+    if (st & 1u) s_p1234_iack_fa++;
+    if (st & 2u) s_p1234_iack_fb++;
+}
 
 #if P657_PROBE_ENABLE
 /* P657 測定2: GPIP 差し替えのヒット件数(分子)と、MFP窓 $E88000-$E8803F への
@@ -28980,7 +29169,9 @@ static void trace_Memory_WriteB(const uint32_t addr, uint32_t val) {
         if (a996 >= 0xE84000u && a996 <= 0xE840FFu && (a996 & 0x3Fu) == 0x07u)
             p996_hit = p996_pre(a996, val & 0xFFu, 'B', &p996_s);
     }
+    if (g_mercury_installed) p1234_ctl_pre(addr, val, 0);   /* P1234 (D-171): $27 の書込みの間だけ割込みの出口を閉じる */
     Memory_WriteB(addr, val);
+    if (g_mercury_installed) p1234_ctl_post();
     if (p996_hit) p996_post(&p996_s);
 #if P413_ENABLE
     /* P413-RANGEWATCH (byte write): D-25 幻ボード検出窓への書き込みを
@@ -30627,7 +30818,9 @@ static void trace_Memory_WriteW(const uint32_t addr_raw, uint32_t val) {
     int p996_hit = 0;
     if (addr >= 0xE84000u && addr <= 0xE840FFu && (addr & 0x3Fu) == 0x06u)
         p996_hit = p996_pre(addr, val & 0xFFu, 'W', &p996_s);
+    if (g_mercury_installed) p1234_ctl_pre(addr, val, 1);   /* P1234 (D-171): $27 の書込みの間だけ割込みの出口を閉じる */
     Memory_WriteW(addr, val);
+    if (g_mercury_installed) p1234_ctl_post();
     if (p996_hit) p996_post(&p996_s);
 #if P413_ENABLE
     /* P413-RANGEWATCH (word write): D-25 幻ボード検出窓への書き込みを
@@ -31203,6 +31396,7 @@ static void p1143_on_iack(int32_t level)
 
 static int32_t mx68k_diag_irqh_callback(int32_t level)
 {
+    p1234_on_iack(level);   /* P1234 (D-171): my_irqh_callback() が枠を消す前に数える(プローブの #if の外) */
 #if P1143_PROBE_ENABLE
     p1143_on_iack(level);   /* my_irqh_callback() が枠を読む前に判定する */
 #endif

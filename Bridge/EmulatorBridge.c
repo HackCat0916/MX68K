@@ -770,6 +770,9 @@ static int32_t g_joyportu_mode = 0;
 extern void p634_lrck_advance(int32_t clock);
 extern void p634_lrck_reset(void);
 extern void p1142_mcry_cmdreg_reset(void);  /* P1142 (D-150): m68000_bridge.c */
+extern void p1234_reset(void);              /* P1234 (D-171): m68000_bridge.c */
+extern void p1234_timer_pre(void);          /* P1234: Mcry_PreUpdate() の直前 */
+extern void p1234_timer_post(void);         /* P1234: Mcry_PreUpdate() の直後 */
 /* P636 (サウンドモニタ): Mercury PCM の活動検出ポーリング。実体・状態変数は
  * P634 と同じ理由で m68000_bridge.c 側にまとめてあり、ここは extern 宣言で受ける。 */
 extern void p636_mercury_pcm_poll_samples(void);
@@ -1647,9 +1650,8 @@ static void p808_load_overshoot_fix(void) {
 }
 
 /* P1153 (D-153): BG0/BG1 スクロールのラインラッチ。LINE-START で採取した値で BG を描く
- * (XEiJ の1ラスタ先行展開相当、ライン中の書込みは次ラインから反映)。既定 ON、
- * MX68K_DEBUG_BGSCROLL_LATCH=0 でオプトアウト。書込みはエミュレーションスレッドのみ。 */
-static int32_t  s_p1153_bglatch_on = 1;
+ * (XEiJ の1ラスタ先行展開相当、ライン中の書込みは次ラインから反映)。
+ * 書込みはエミュレーションスレッドのみ。 */
 static uint32_t s_p1153_bg0x, s_p1153_bg0y, s_p1153_bg1x, s_p1153_bg1y;
 /* [P1153-BGLATCH] 診断カウンタ(物理ライン単位、300 フレームごとに出力してリセット) */
 static int32_t  s_p1153_lines_drawn = 0;
@@ -1659,28 +1661,14 @@ static int32_t  s_p1153_first_diff_vl = -1;
 static uint32_t s_p1153_first_diff_live_bg0y = 0;
 static uint32_t s_p1153_first_diff_snap_bg0y = 0;
 
-/* P1153: 環境変数 MX68K_DEBUG_BGSCROLL_LATCH を読む(p808_load_overshoot_fix と同型)。
- * "0" と完全一致したときだけ無効。スナップショットも現在値で初期化する。 */
-static void p1153_load_bglatch(void) {
-    const char *env = getenv("MX68K_DEBUG_BGSCROLL_LATCH");
+/* P1153: スナップショットを現在値で、診断カウンタを 0 で初期化する(mx68k_init() から呼ぶ)。 */
+static void p1153_reset(void) {
     s_p1153_bg0x = BG0ScrollX; s_p1153_bg0y = BG0ScrollY;
     s_p1153_bg1x = BG1ScrollX; s_p1153_bg1y = BG1ScrollY;
     s_p1153_lines_drawn = 0;
     s_p1153_lines_latched_diff = 0;
     s_p1153_diff_at_vstart = 0;
     s_p1153_first_diff_vl = -1;
-    if (env == NULL || env[0] == '\0') {
-        s_p1153_bglatch_on = 1;
-        debug_log("[P1153-CFG] bglatch=%d env=(unset) default=on\n", (int)s_p1153_bglatch_on);
-    } else if (strcmp(env, "0") == 0) {
-        s_p1153_bglatch_on = 0;
-        debug_log("[P1153-CFG] bglatch=%d env=\"%s\" opt-out\n",
-                  (int)s_p1153_bglatch_on, env);
-    } else {
-        s_p1153_bglatch_on = 1;
-        debug_log("[P1153-CFG] bglatch=%d env=\"%s\" default=on\n",
-                  (int)s_p1153_bglatch_on, env);
-    }
 }
 
 /* P1225 (D-170): 高速クリアを XEiJ と同じ動きにする(始まり・終わりは垂直表示の先頭、
@@ -1714,7 +1702,7 @@ static uint8_t  s_p1225_req_r21 = 0;      /* 要求を書いた時の R21 下位
 static unsigned s_p1225_r21_last_req = 0, s_p1225_r21_last_row = 0;
 static int      s_p1225_r21_last_f = -1;
 
-/* P1225: 環境変数 MX68K_DEBUG_FASTCLR_XEIJ を読む(p1153_load_bglatch と同型)。
+/* P1225: 環境変数 MX68K_DEBUG_FASTCLR_XEIJ を読む(p808_load_overshoot_fix と同型)。
  * "0" と完全一致したときだけ無効。状態と計数も初期化する。 */
 static void p1225_load_fastclr(void) {
     const char *env = getenv("MX68K_DEBUG_FASTCLR_XEIJ");
@@ -1790,15 +1778,10 @@ static double s_p465_audio_frame_accum = 0.0;
 
 /* P1191 (D-163): OPM(fmgen)のライン単位の分割生成(増分充填)。
  * fmgen はレジスタ変更を次の Mix 冒頭の Prepare() で適用するため、フレーム末尾で1回だけ
- * OPM_Update するとフレーム内の最後の書込みしか鳴らない。ON のときは各ライン末尾
+ * OPM_Update するとフレーム内の最後の書込みしか鳴らない。そこで各ライン末尾
  * (OPM_Timer の直後)でそのラインの終わりに当たるサンプル位置 ((vl+1)*N)/vline_total まで
  * 部分生成し、フレーム末尾で残りを埋める(px68k本家の毎ライン DSound_Send0 と同じ構造)。
- * 段階③: 既定 ON(未設定・"1" で ON)、MX68K_DEBUG_OPM_SUBFRAME=0 でオプトアウト(従来の
- * フレーム一括生成)、それ以外の値は既定どおり ON+(rejected)。
  * 書込み・読取りはすべてエミュレーションスレッド(mx68k_init / mx68k_run_frame)。 */
-#define P1191_STAGE 3
-static int      s_p1191_on = 0;
-static int      s_p1191_env_explicit = 0;   /* 環境変数が設定されている(stderr にも出す) */
 static int16_t  s_p1191_opm_buf[AUDIO_FRAMES_MAX * 2];
 static int32_t  s_p1191_n    = 0;           /* フレーム開始時に予測した N(audio_frames) */
 static int32_t  s_p1191_done = 0;           /* 当フレームで充填済みのサンプル数 */
@@ -1830,51 +1813,14 @@ static int64_t p1191_now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
 }
 
-/* [P1191-SUBFRAME] 行を debug_log へ出す。環境変数が明示設定されているときは stderr にも出す
- * (debug_log が有効なら debug_log 自身が stderr へ出すので、二重にならないよう無効時のみ)。 */
-static void p1191_emit(const char *fmt, ...) {
-    char buf[640];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    debug_log("%s", buf);
-    if (s_p1191_env_explicit &&
-        !atomic_load_explicit(&s_debug_log_enabled, memory_order_relaxed)) {
-        fputs(buf, stderr);
-        fflush(stderr);
-    }
-}
-
-/* P1191: 環境変数 MX68K_DEBUG_OPM_SUBFRAME を読む(mx68k_init() から呼ぶ。実行中は変えない)。 */
-static void p1191_load_subframe(void) {
-    const char *env = getenv("MX68K_DEBUG_OPM_SUBFRAME");
-    int rejected = 0;
+/* P1191: 充填済みサンプル数と予測値 N を 0 にする(mx68k_init() から呼ぶ)。 */
+static void p1191_reset(void) {
     s_p1191_done = 0;
     s_p1191_n = 0;
-    if (env == NULL || env[0] == '\0') {
-        s_p1191_on = 1;                 /* 段階③: 未設定は既定 ON(cfg 行は src=default) */
-        s_p1191_env_explicit = 0;
-    } else {
-        s_p1191_env_explicit = 1;
-        if (strcmp(env, "1") == 0) {
-            s_p1191_on = 1;
-        } else if (strcmp(env, "0") == 0) {
-            s_p1191_on = 0;             /* オプトアウト: 従来のフレーム一括生成 */
-        } else {
-            /* 段階③: 不正値は既定どおり ON とし、cfg 行は src=env で生値を出して (rejected) を付ける */
-            s_p1191_on = 1;
-            rejected = 1;
-        }
-    }
-    p1191_emit("[P1191-SUBFRAME] cfg on=%d src=%s raw=\"%s\"%s stage=%d\n",
-               s_p1191_on, s_p1191_env_explicit ? "env" : "default",
-               s_p1191_env_explicit ? env : "(unset)",
-               rejected ? " (rejected)" : "", P1191_STAGE);
 }
 
 /* P1191: フレーム開始時の準備(vline_total_val 確定直後に毎フレーム呼ぶ)。
- * ON なら N を予測する: アキュムレータは書き換えず、フレーム末尾と同じ浮動小数点式・
+ * N を予測する: アキュムレータは書き換えず、フレーム末尾と同じ浮動小数点式・
  * 同じクランプで計算する(末尾の確定値と食い違えば npred_mismatch)。 */
 static void p1191_frame_begin(int32_t vline_total_val) {
     s_p1191_timing = ((g_mx68k_frame_num % 300) == 0);
@@ -1882,7 +1828,6 @@ static void p1191_frame_begin(int32_t vline_total_val) {
     s_p1191_frame_fills = 0;
     if (vline_total_val < s_p1191_st_vlt_min) s_p1191_st_vlt_min = vline_total_val;
     if (vline_total_val > s_p1191_st_vlt_max) s_p1191_st_vlt_max = vline_total_val;
-    if (!s_p1191_on) return;
     double vhz = mx68k_get_vsync_hz();
     double acc = s_p465_audio_frame_accum + (double)g_audio_sample_rate_hz / vhz;
     int n_pred = (int)acc;
@@ -1894,7 +1839,7 @@ static void p1191_frame_begin(int32_t vline_total_val) {
     s_p1191_vlt  = (vline_total_val > 0) ? vline_total_val : 1;
 }
 
-/* P1191: ライン末尾(OPM_Timer の直後)での部分充填。ON 時のみ呼ぶ。
+/* P1191: ライン末尾(OPM_Timer の直後)での部分充填。
  * done+len ≤ N なので、pbsp/pbep をフレーム全体にした区間呼出しで折返しは起きない。 */
 static void p1191_line_fill(int vl) {
     int32_t t = (int32_t)(((int64_t)(vl + 1) * s_p1191_n) / s_p1191_vlt);
@@ -1913,7 +1858,7 @@ static void p1191_line_fill(int vl) {
     }
 }
 
-/* P1191: フレーム末尾。ON 時のみ呼ぶ。確定値 audio_frames まで残りを充填して dst へ写す。 */
+/* P1191: フレーム末尾。確定値 audio_frames まで残りを充填して dst へ写す。 */
 static void p1191_frame_end_fill(int16_t *dst, int32_t audio_frames) {
     if (audio_frames != s_p1191_n) {
         s_p1191_st_npred_mismatch++;
@@ -1936,7 +1881,7 @@ static void p1191_frame_end_fill(int16_t *dst, int32_t audio_frames) {
     memcpy(dst, s_p1191_opm_buf, (size_t)audio_frames * 2 * sizeof(int16_t));
 }
 
-/* P1191: フレームごとの集計と、300 フレームごとの [P1191-SUBFRAME] STAT 行(ON/OFF とも)。
+/* P1191: フレームごとの集計と、300 フレームごとの [P1191-SUBFRAME] STAT 行。
  * 音声データには触れない。opm_us_avg/max は計時したフレーム(timed)の平均/最大。 */
 static void p1191_frame_stat(int32_t audio_frames) {
     s_p1191_st_frames++;
@@ -1952,18 +1897,18 @@ static void p1191_frame_stat(int32_t audio_frames) {
         if (us > s_p1191_st_us_max) s_p1191_st_us_max = us;
     }
     if ((g_mx68k_frame_num % 300) != 0) return;
-    p1191_emit("[P1191-SUBFRAME] f=%d on=%d frames=%u fills=%llu fills_min=%d fills_max=%d "
-               "zero_skip=%llu rem_nonzero=%u rem_max=%d overrun=%u npred_mismatch=%u "
-               "vlt_min=%d vlt_max=%d n_min=%d n_max=%d timed=%u opm_us_avg=%llu opm_us_max=%llu\n",
-               g_mx68k_frame_num, s_p1191_on, s_p1191_st_frames, s_p1191_st_fills,
-               (s_p1191_st_frames > 0) ? s_p1191_st_fills_min : 0, s_p1191_st_fills_max,
-               s_p1191_st_zero_skip, s_p1191_st_rem_nonzero, s_p1191_st_rem_max,
-               s_p1191_st_overrun, s_p1191_st_npred_mismatch,
-               (s_p1191_st_vlt_min == INT32_MAX) ? 0 : s_p1191_st_vlt_min, s_p1191_st_vlt_max,
-               (s_p1191_st_n_min == INT32_MAX) ? 0 : s_p1191_st_n_min, s_p1191_st_n_max,
-               s_p1191_st_timed,
-               (s_p1191_st_timed > 0) ? (s_p1191_st_us_sum / s_p1191_st_timed) : 0ULL,
-               s_p1191_st_us_max);
+    debug_log("[P1191-SUBFRAME] f=%d frames=%u fills=%llu fills_min=%d fills_max=%d "
+              "zero_skip=%llu rem_nonzero=%u rem_max=%d overrun=%u npred_mismatch=%u "
+              "vlt_min=%d vlt_max=%d n_min=%d n_max=%d timed=%u opm_us_avg=%llu opm_us_max=%llu\n",
+              g_mx68k_frame_num, s_p1191_st_frames, s_p1191_st_fills,
+              (s_p1191_st_frames > 0) ? s_p1191_st_fills_min : 0, s_p1191_st_fills_max,
+              s_p1191_st_zero_skip, s_p1191_st_rem_nonzero, s_p1191_st_rem_max,
+              s_p1191_st_overrun, s_p1191_st_npred_mismatch,
+              (s_p1191_st_vlt_min == INT32_MAX) ? 0 : s_p1191_st_vlt_min, s_p1191_st_vlt_max,
+              (s_p1191_st_n_min == INT32_MAX) ? 0 : s_p1191_st_n_min, s_p1191_st_n_max,
+              s_p1191_st_timed,
+              (s_p1191_st_timed > 0) ? (s_p1191_st_us_sum / s_p1191_st_timed) : 0ULL,
+              s_p1191_st_us_max);
     s_p1191_st_frames = 0;
     s_p1191_st_fills = 0;
     s_p1191_st_fills_min = INT32_MAX;
@@ -1995,8 +1940,8 @@ int mx68k_init(void) {
     /* P808: 命令境界オーバーシュート補正(P974 以降既定 ON、MX68K_DEBUG_OVERSHOOT_FIX=0 でオプトアウト)。 */
     p808_load_overshoot_fix();
 
-    /* P1153: BG0/BG1 スクロールのラインラッチ(既定 ON、MX68K_DEBUG_BGSCROLL_LATCH=0 でオプトアウト)。 */
-    p1153_load_bglatch();
+    /* P1153: BG0/BG1 スクロールのラインラッチ(スナップショットと診断カウンタの初期化)。 */
+    p1153_reset();
 
     /* P1225 (D-170): 高速クリアを XEiJ と同じ動きにする(既定 ON、MX68K_DEBUG_FASTCLR_XEIJ=0 でオプトアウト)。 */
     p1225_load_fastclr();
@@ -2004,8 +1949,8 @@ int mx68k_init(void) {
     /* P1102: DMAC ch0 の呼出しペース(既定 line = 現行どおり走査線ごと)。 */
     p1102_load_dma0_pace();
 
-    /* P1191 (D-163): OPM のライン単位の分割生成(段階③: 既定 ON、MX68K_DEBUG_OPM_SUBFRAME=0 でオプトアウト)。 */
-    p1191_load_subframe();
+    /* P1191 (D-163): OPM のライン単位の分割生成(充填済みサンプル数と予測値 N の初期化)。 */
+    p1191_reset();
 
 #if P1190_OPMLOG_ENABLE
     /* P1190 (D-163): OPM 書込みログ(既定 OFF、MX68K_DEBUG_OPMLOG=1 で有効)。 */
@@ -2174,6 +2119,7 @@ int mx68k_init(void) {
                                             * するのと同じ箇所で自走 LR 位相も 0 クリアし、
                                             * 状態の非同期を作らない。 */
         p1142_mcry_cmdreg_reset();         /* P1142 (D-150): $ECC090 書込保持値とログ計数をクリア */
+        p1234_reset();                     /* P1234 (D-171): 環境変数を読み、割込みの計数をクリア */
         debug_log("[P483-MERCURY] init: enabled=%d installed_prev=%d installed=%d "
                   "vol=%d rate=%d dir=%s\n", (int)g_mercury_enabled, p483_prev,
                   g_mercury_installed, MCRY_VOL, g_audio_sample_rate_hz, mx68k_mercury_dir());
@@ -3363,6 +3309,7 @@ void mx68k_reset_hard(void) {
                                             * Mcry_LRTiming=0 にするのと同じ箇所で
                                             * 自走 LR 位相も 0 クリアする。 */
         p1142_mcry_cmdreg_reset();         /* P1142 (D-150): $ECC090 書込保持値とログ計数をクリア */
+        p1234_reset();                     /* P1234 (D-171): 環境変数を読み、割込みの計数をクリア */
         debug_log("[P483-MERCURY] reset: enabled=%d installed_prev=%d installed=%d "
                   "vol=%d rate=%d dir=%s\n", (int)g_mercury_enabled, p483_prev,
                   g_mercury_installed, MCRY_VOL, g_audio_sample_rate_hz, mx68k_mercury_dir());
@@ -5408,7 +5355,7 @@ void mx68k_run_frame(void) {
      * の意味は変えない。 */
     int32_t vline_total_val = (crtc_vline_total > 0) ? crtc_vline_total + 1
                             : ((VLINE_TOTAL > 0) ? (int32_t)VLINE_TOTAL + 1 : 568);
-    /* P1191 (D-163): OPM 分割生成のフレーム準備(N の予測・バッファ初期化。OFF 時は統計のみ) */
+    /* P1191 (D-163): OPM 分割生成のフレーム準備(N の予測・バッファ初期化) */
     p1191_frame_begin(vline_total_val);
 
 #if P1134_PROBE_ENABLE
@@ -5685,7 +5632,7 @@ void mx68k_run_frame(void) {
             /* P1225: 垂直表示の先頭。VDISP の割込みとこの行の CPU 実行より前に置き、
              * ゲストが読む VDISP と動作ポート bit1 を同時に変える。 */
             if (s_p1225_on && !s_p1225_ticked && vl >= (int)CRTC_VSTART) p1225_vdisp_start();
-            /* P1153: BG スクロールをラスタ割込み・CPU 実行より前に採取(有効/無効にかかわらず常時) */
+            /* P1153: BG スクロールをラスタ割込み・CPU 実行より前に採取(毎ライン) */
             s_p1153_bg0x = BG0ScrollX; s_p1153_bg0y = BG0ScrollY;
             s_p1153_bg1x = BG1ScrollX; s_p1153_bg1y = BG1ScrollY;
 
@@ -6189,7 +6136,7 @@ void mx68k_run_frame(void) {
             p1134_opm_timer_note(p1134_st_pre, OPM_Read(0), p1134_iprb_pre, line_usedclk);
 #endif
             /* P1191 (D-163): このラインの終わりまで OPM を部分生成(OPM_Timer より後に置くこと) */
-            if (s_p1191_on) p1191_line_fill(vl);
+            p1191_line_fill(vl);
             ADPCM_PreUpdate((uint32_t)line_usedclk);
             /* P488: MIDI ボードのタイマー更新 + 送出キューのフラッシュ。
              * 呼出位置は参照実装 px68k-libretro libretro/winx68k.cpp:483 と同一
@@ -6224,7 +6171,9 @@ void mx68k_run_frame(void) {
              * サンプル値 Mcry_OutDataL/R をここで毎スキャンラインポーリングする。
              * read-only、★未装着時は呼ばない。 */
             if (g_mercury_installed) {
+                p1234_timer_pre();    /* P1234 (D-171): 線が立ったままなら割込みの出口を閉じる */
                 Mcry_PreUpdate((int32_t)line_usedclk);
+                p1234_timer_post();
                 p634_lrck_advance((int32_t)line_usedclk);
                 p636_mercury_pcm_poll_samples();
             }
@@ -6279,10 +6228,8 @@ void mx68k_run_frame(void) {
                         s_p1153_first_diff_snap_bg0y = s_p1153_bg0y;
                     }
                 }
-                if (s_p1153_bglatch_on) {
-                    BG0ScrollX = s_p1153_bg0x; BG0ScrollY = s_p1153_bg0y;
-                    BG1ScrollX = s_p1153_bg1x; BG1ScrollY = s_p1153_bg1y;
-                }
+                BG0ScrollX = s_p1153_bg0x; BG0ScrollY = s_p1153_bg0y;
+                BG1ScrollX = s_p1153_bg1x; BG1ScrollY = s_p1153_bg1y;
                 if (CRTC_VStep == 1) {              /* HighReso 256dot 2ライン読み */
                     if (vl % 2)                     /* raw 走査線パリティ(VLINE ではなく vl) */
                         mx68k_draw_display_line();
@@ -6293,10 +6240,9 @@ void mx68k_run_frame(void) {
                 } else {                            /* High 512dot / Low 256dot: 1回 */
                     mx68k_draw_display_line();
                 }
-                if (s_p1153_bglatch_on) {           /* P1153: ライブ値を復元 */
-                    BG0ScrollX = p1153_live_bg0x; BG0ScrollY = p1153_live_bg0y;
-                    BG1ScrollX = p1153_live_bg1x; BG1ScrollY = p1153_live_bg1y;
-                }
+                /* P1153: ライブ値を復元 */
+                BG0ScrollX = p1153_live_bg0x; BG0ScrollY = p1153_live_bg0y;
+                BG1ScrollX = p1153_live_bg1x; BG1ScrollY = p1153_live_bg1y;
             }
             p1225_line_end(vl);   /* P1225: 高速クリアの1行の消去(描いた後)と記録 */
             mx68k_fdlat_tick_line(g_p641_frame_clocks_10m, vl, vline_total_val);   /* P940: ゲスト時間加算(OFF 時即 return) */
@@ -6309,10 +6255,10 @@ void mx68k_run_frame(void) {
     } while (vl < (int)vline_total_val);        /* MPX: while(vline<VLINE_TOTAL) */
     mx68k_floppyu_fdcpt_tick_frame();           /* P949: 300フレーム毎の集計行(OFF 時即 return) */
     if ((g_mx68k_frame_num % 300) == 0) {       /* P1153: BG ラインラッチの診断集計 */
-        debug_log("[P1153-BGLATCH] f=%d enabled=%d lines_drawn=%d lines_latched_diff=%d "
+        debug_log("[P1153-BGLATCH] f=%d lines_drawn=%d lines_latched_diff=%d "
                   "diff_at_vstart=%d vstart=%d aer=0x%02x first_diff_vl=%d "
                   "first_diff_live_bg0y=%u first_diff_snap_bg0y=%u\n",
-                  g_mx68k_frame_num, (int)s_p1153_bglatch_on, s_p1153_lines_drawn,
+                  g_mx68k_frame_num, s_p1153_lines_drawn,
                   s_p1153_lines_latched_diff, s_p1153_diff_at_vstart, (int)CRTC_VSTART,
                   (unsigned)MFP[MFP_AER], s_p1153_first_diff_vl,
                   (unsigned)s_p1153_first_diff_live_bg0y, (unsigned)s_p1153_first_diff_snap_bg0y);
@@ -6748,15 +6694,8 @@ void mx68k_run_frame(void) {
     /* P1190 (D-163): G 行(フレーム境界時刻・生成サンプル数・このフレームの書込み数)。既定 OFF */
     if (g_p1190_opmlog_on) p1190_opmlog_frame_gen(frame_num, audio_frames, vhz);
 #endif
-    if (s_p1191_on) {
-        /* P1191 (D-163): ライン末尾で部分生成済みの OPM バッファの残りを埋めて tmp_opm へ写す */
-        p1191_frame_end_fill(tmp_opm, audio_frames);
-    } else {
-        int64_t p1191_t0 = s_p1191_timing ? p1191_now_ns() : 0;   /* 計時のみ(音声データに触れない) */
-        // OPM_Update はインターリーブされたステレオ L/R を buffer[0..length*2-1] へ書き込む
-        OPM_Update(tmp_opm, audio_frames, tmp_opm, tmp_opm + audio_frames * 2);
-        if (s_p1191_timing) s_p1191_frame_ns += p1191_now_ns() - p1191_t0;
-    }
+    /* P1191 (D-163): ライン末尾で部分生成済みの OPM バッファの残りを埋めて tmp_opm へ写す */
+    p1191_frame_end_fill(tmp_opm, audio_frames);
     p1191_frame_stat(audio_frames);   /* P1191: 集計と 300 フレームごとの STAT 行(音声データに触れない) */
 
     memset(tmp_adpcm, 0, sizeof(tmp_adpcm));
